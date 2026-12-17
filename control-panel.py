@@ -55,13 +55,20 @@ from textual.widgets.option_list import Option
 
 LED_BASE = "/sys/class/leds"
 HWMON_BASE = "/sys/class/hwmon"
+PLATFORM_PROFILE_BASE = "/sys/class/platform-profile"
 ZONE_NAMES = ("left", "middle", "right", "corners")
 
-POWER_PLANS = {
+LEGACY_POWER_PLANS: dict[int, tuple[str, str]] = {
     1: ("High Power", "🔥"),
     2: ("Gaming",     "🎮"),
     3: ("Text Mode",  "📝"),
     4: ("Low Power",  "🌿"),
+}
+
+NEW_POWER_PLANS: dict[int, tuple[str, str]] = {
+    0: ("High Performance", "🔥"),
+    1: ("Gaming",           "🎮"),
+    2: ("Office",           "🌿"),
 }
 
 COLOR_PRESETS: list[tuple[str, str]] = [
@@ -116,6 +123,38 @@ def get_available_modes(zone: str = "left") -> list[str]:
         return raw.split()
     # Fallback to driver-known modes
     return ["off", "static", "blink", "fade", "heartbeat", "wave", "random", "rainbow"]
+
+
+def get_max_brightness(zone: str = "left") -> int:
+    raw = _read(led_path(zone, "max_brightness"))
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return 2
+
+
+def detect_new_power_plans(hwmon_path: str | None) -> bool:
+    """Detect whether the driver uses 11th-gen+ EC power plans (0..2) or legacy (1..4)."""
+    for name_path in glob.glob(f"{PLATFORM_PROFILE_BASE}/platform-profile-*/name"):
+        if _read(name_path) == "excalibur-wmi":
+            choices = _read(str(Path(name_path).parent / "choices"))
+            if choices:
+                return "balanced-performance" not in choices.split()
+
+    acpi_choices = _read("/sys/firmware/acpi/platform_profile_choices")
+    if acpi_choices:
+        return "balanced-performance" not in acpi_choices.split()
+
+    if hwmon_path:
+        raw = _read(f"{hwmon_path}/pwm1")
+        if raw == "0":
+            return True
+
+    return False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -247,12 +286,16 @@ class PowerPlanPanel(Static):
     }
     """
 
-    active_plan: reactive[int] = reactive(2)
+    active_plan: reactive[int] = reactive(-1)
+
+    def __init__(self, plans: dict[int, tuple[str, str]], **kwargs):
+        super().__init__(**kwargs)
+        self._plans = plans
 
     def compose(self) -> ComposeResult:
         yield Label("⚡ Power Plan", id="plan-title")
         with Horizontal(id="plan-buttons"):
-            for num, (name, icon) in POWER_PLANS.items():
+            for num, (name, icon) in self._plans.items():
                 yield Button(
                     f"{icon} {name}",
                     id=f"plan-{num}",
@@ -260,7 +303,7 @@ class PowerPlanPanel(Static):
                 )
 
     def watch_active_plan(self, plan: int) -> None:
-        for num in POWER_PLANS:
+        for num in self._plans:
             try:
                 btn = self.query_one(f"#plan-{num}", Button)
                 if num == plan:
@@ -375,10 +418,26 @@ class LightingPanel(Static):
     selected_mode: reactive[str] = reactive("static")
     selected_brightness: reactive[int] = reactive(2)
 
-    def __init__(self, state: AppState, modes: list[str], **kwargs):
+    def __init__(self, state: AppState, modes: list[str], max_brightness: int, **kwargs):
         super().__init__(**kwargs)
         self._state = state
         self._modes = modes
+        self._max_brightness = max_brightness
+        if max_brightness > 2:
+            self._brightness_levels: list[tuple[str, int]] = [
+                ("○  Off",  0),
+                ("◔  25%",  round(max_brightness * 0.25)),
+                ("◑  50%",  round(max_brightness * 0.50)),
+                ("◕  75%",  round(max_brightness * 0.75)),
+                ("●  100%", max_brightness),
+            ]
+        else:
+            self._brightness_levels = [
+                ("○  Off",    0),
+                ("◑  Medium", 1),
+                ("●  Full",   max_brightness),
+            ]
+        self.selected_brightness = max_brightness
 
     def compose(self) -> ComposeResult:
         yield Label("💡 Keyboard Lighting", classes="section-title")
@@ -414,9 +473,9 @@ class LightingPanel(Static):
 
         yield Label("Brightness", classes="section-title")
         with Horizontal(id="brightness-row"):
-            yield Button("○  Off",    id="bright-0", classes="bright-btn")
-            yield Button("◑  Medium", id="bright-1", classes="bright-btn")
-            yield Button("●  Full",   id="bright-2", classes="bright-btn -active-bright")
+            for label, val in self._brightness_levels:
+                classes = "bright-btn -active-bright" if val == self.selected_brightness else "bright-btn"
+                yield Button(label, id=f"bright-{val}", classes=classes)
 
         yield Button("✦  Apply Lighting", id="apply-btn", variant="primary")
         yield Label("", id="status-msg")
@@ -440,10 +499,10 @@ class LightingPanel(Static):
             pass
 
     def watch_selected_brightness(self, value: int) -> None:
-        for i in range(3):
+        for _, level in self._brightness_levels:
             try:
-                btn = self.query_one(f"#bright-{i}", Button)
-                if i == value:
+                btn = self.query_one(f"#bright-{level}", Button)
+                if level == value:
                     btn.add_class("-active-bright")
                 else:
                     btn.remove_class("-active-bright")
@@ -566,6 +625,9 @@ class ExcaliburApp(App):
         self._state = AppState()
         self._state.hwmon_path = find_hwmon_path()
         self._modes = get_available_modes()
+        self._max_brightness = get_max_brightness()
+        self._new_power_plans = detect_new_power_plans(self._state.hwmon_path)
+        self._power_plans = NEW_POWER_PLANS if self._new_power_plans else LEGACY_POWER_PLANS
         self._fan_timer: Timer | None = None
 
     # ── Layout ───────────────────────────────────────────────────────────────
@@ -602,25 +664,38 @@ class ExcaliburApp(App):
                 FanGauge("🌀 GPU Fan", id="gpu-gauge"),
                 id="fan-section",
             ),
-            PowerPlanPanel(id="plan-panel-dash"),
+            PowerPlanPanel(self._power_plans, id="plan-panel-dash"),
             id="dashboard-container",
         )
 
     def _build_lighting(self) -> Widget:
         return ScrollableContainer(
-            LightingPanel(self._state, self._modes, id="lighting-panel"),
+            LightingPanel(
+                self._state,
+                self._modes,
+                self._max_brightness,
+                id="lighting-panel",
+            ),
             id="lighting-container",
         )
 
     def _build_power(self) -> Widget:
-        return ScrollableContainer(
-            Static("⚡ Power Management", classes="bold"),
-            PowerPlanPanel(id="plan-panel-power"),
-            Static(
+        if self._new_power_plans:
+            hint = (
+                "\n[dim]Changing the power plan immediately alters the firmware fan curves.\n"
+                "High Performance and Gaming modes increase fan noise and performance.\n"
+                "Office mode prioritises battery life and quiet operation.[/dim]"
+            )
+        else:
+            hint = (
                 "\n[dim]Changing the power plan immediately alters the firmware fan curves.\n"
                 "High Power and Gaming modes will increase fan noise and performance.\n"
-                "Text Mode and Low Power prioritise battery life and quiet operation.[/dim]",
-            ),
+                "Text Mode and Low Power prioritise battery life and quiet operation.[/dim]"
+            )
+        return ScrollableContainer(
+            Static("⚡ Power Management", classes="bold"),
+            PowerPlanPanel(self._power_plans, id="plan-panel-power"),
+            Static(hint),
             id="power-container",
         )
 

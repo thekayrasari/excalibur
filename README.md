@@ -280,20 +280,20 @@ Sent as `a2` in an `EXCALIBUR_POWERPLAN` (`0x0300`) write command.
 
 **Legacy models (10th-gen Intel and older, `has_new_power_plans = false`):**
 
-| Value | Plan |
-|---|---|
-| `1` | High Power |
-| `2` | Gaming |
-| `3` | Text Mode |
-| `4` | Low Power |
+| Value | Plan | `platform_profile` |
+|---|---|---|
+| `1` | High Power | `performance` |
+| `2` | Gaming | `balanced-performance` |
+| `3` | Text Mode | `balanced` |
+| `4` | Low Power | `low-power` |
 
 **Newer models (11th-gen Intel and newer / BIOS >= 262, `has_new_power_plans = true`):**
 
-| Value | Plan |
-|---|---|
-| `0` | High Performance |
-| `1` | Gaming |
-| `2` | Office (Power Saving) |
+| Value | Plan | `platform_profile` |
+|---|---|---|
+| `0` | High Performance | `performance` |
+| `1` | Gaming | `balanced` |
+| `2` | Office (Power Saving) | `low-power` |
 
 ### Fan Speed Encoding
 
@@ -439,6 +439,27 @@ Fan speed cannot be set directly. The firmware ties fan curves to the active pow
 ---
 
 ## Power Plans
+
+The driver exposes power profiles through the standard ACPI `platform_profile` interface (used automatically by `power-profiles-daemon`, GNOME, and KDE) as well as the legacy `hwmon` `pwm1` attribute.
+
+### Via `power-profiles-daemon` / `platform_profile` (Recommended)
+
+```bash
+# List available profiles
+cat /sys/firmware/acpi/platform_profile_choices
+powerprofilesctl list
+
+# Read current profile
+cat /sys/firmware/acpi/platform_profile
+powerprofilesctl get
+
+# Switch profile
+powerprofilesctl set performance
+powerprofilesctl set balanced
+powerprofilesctl set power-saver
+```
+
+### Via `hwmon` `pwm1`
 
 ```bash
 # Read current raw EC plan

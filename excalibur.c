@@ -23,9 +23,11 @@
 #include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/platform_profile.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/types.h>
+#include <linux/version.h>
 #include <linux/wmi.h>
 
 MODULE_AUTHOR("Kayra Sari <thekayrasari@gmail.com>");
@@ -184,6 +186,7 @@ struct excalibur_zone {
  *                       false on older models (EC modes 1..4)
  * @lock:                mutex protecting all zone state + HW access
  * @zones:               0=left 1=middle 2=right 3=corners
+ * @ppdev:               platform_profile class device (kernel >= 6.14)
  */
 struct excalibur_wmi_data {
 	struct wmi_device	*wdev;
@@ -191,6 +194,11 @@ struct excalibur_wmi_data {
 	bool			 has_new_power_plans;
 	struct mutex		 lock;
 	struct excalibur_zone	 zones[EXCALIBUR_ZONE_COUNT];
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+	struct device		*ppdev;
+#else
+	struct platform_profile_handler pprof;
+#endif
 };
 
 static const u8 excalibur_zone_ids[EXCALIBUR_ZONE_COUNT] = {
@@ -619,13 +627,18 @@ static struct attribute *excalibur_zone_attrs[] = {
 ATTRIBUTE_GROUPS(excalibur_zone);
 
 /* ================================================================
- * Power plan helpers
+ * Power plan helpers & platform_profile (power-profiles-daemon)
  *
  * Legacy models (10th-gen Intel and older, has_new_power_plans=false):
- *   1 = High Power, 2 = Gaming, 3 = Text Mode, 4 = Low Power
+ *   1 = High Power  <-> performance
+ *   2 = Gaming      <-> balanced-performance
+ *   3 = Text Mode   <-> balanced
+ *   4 = Low Power   <-> low-power
  *
  * Newer models (11th-gen Intel and newer, has_new_power_plans=true):
- *   0 = High Performance, 1 = Gaming, 2 = Office
+ *   0 = High Perf   <-> performance
+ *   1 = Gaming      <-> balanced
+ *   2 = Office      <-> low-power
  * ================================================================ */
 
 static bool excalibur_power_plan_valid(const struct excalibur_wmi_data *drv,
@@ -667,6 +680,154 @@ static int excalibur_set_power_plan(struct excalibur_wmi_data *drv, u32 plan)
 
 	return ret;
 }
+
+static int excalibur_platform_profile_get_common(struct excalibur_wmi_data *drv,
+						 enum platform_profile_option *profile)
+{
+	u32 plan;
+	int ret;
+
+	ret = excalibur_get_power_plan(drv, &plan);
+	if (ret)
+		return ret;
+
+	if (drv->has_new_power_plans) {
+		switch (plan) {
+		case EXCALIBUR_NEW_PLAN_HIGH_PERF:
+			*profile = PLATFORM_PROFILE_PERFORMANCE;
+			break;
+		case EXCALIBUR_NEW_PLAN_GAMING:
+			*profile = PLATFORM_PROFILE_BALANCED;
+			break;
+		case EXCALIBUR_NEW_PLAN_OFFICE:
+			*profile = PLATFORM_PROFILE_LOW_POWER;
+			break;
+		default:
+			return -EINVAL;
+		}
+	} else {
+		switch (plan) {
+		case EXCALIBUR_OLD_PLAN_HIGH_POWER:
+			*profile = PLATFORM_PROFILE_PERFORMANCE;
+			break;
+		case EXCALIBUR_OLD_PLAN_GAMING:
+			*profile = PLATFORM_PROFILE_BALANCED_PERFORMANCE;
+			break;
+		case EXCALIBUR_OLD_PLAN_TEXT_MODE:
+			*profile = PLATFORM_PROFILE_BALANCED;
+			break;
+		case EXCALIBUR_OLD_PLAN_LOW_POWER:
+			*profile = PLATFORM_PROFILE_LOW_POWER;
+			break;
+		default:
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
+static int excalibur_platform_profile_set_common(struct excalibur_wmi_data *drv,
+						 enum platform_profile_option profile)
+{
+	u32 plan;
+
+	if (drv->has_new_power_plans) {
+		switch (profile) {
+		case PLATFORM_PROFILE_PERFORMANCE:
+			plan = EXCALIBUR_NEW_PLAN_HIGH_PERF;
+			break;
+		case PLATFORM_PROFILE_BALANCED:
+			plan = EXCALIBUR_NEW_PLAN_GAMING;
+			break;
+		case PLATFORM_PROFILE_LOW_POWER:
+			plan = EXCALIBUR_NEW_PLAN_OFFICE;
+			break;
+		default:
+			return -EOPNOTSUPP;
+		}
+	} else {
+		switch (profile) {
+		case PLATFORM_PROFILE_PERFORMANCE:
+			plan = EXCALIBUR_OLD_PLAN_HIGH_POWER;
+			break;
+		case PLATFORM_PROFILE_BALANCED_PERFORMANCE:
+			plan = EXCALIBUR_OLD_PLAN_GAMING;
+			break;
+		case PLATFORM_PROFILE_BALANCED:
+			plan = EXCALIBUR_OLD_PLAN_TEXT_MODE;
+			break;
+		case PLATFORM_PROFILE_LOW_POWER:
+			plan = EXCALIBUR_OLD_PLAN_LOW_POWER;
+			break;
+		default:
+			return -EOPNOTSUPP;
+		}
+	}
+
+	return excalibur_set_power_plan(drv, plan);
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+static int excalibur_platform_profile_probe(void *drvdata,
+					    unsigned long *choices)
+{
+	struct excalibur_wmi_data *drv = drvdata;
+
+	set_bit(PLATFORM_PROFILE_LOW_POWER, choices);
+	set_bit(PLATFORM_PROFILE_BALANCED, choices);
+	if (!drv->has_new_power_plans)
+		set_bit(PLATFORM_PROFILE_BALANCED_PERFORMANCE, choices);
+	set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
+
+	return 0;
+}
+
+static int excalibur_platform_profile_get(struct device *dev,
+					  enum platform_profile_option *profile)
+{
+	struct excalibur_wmi_data *drv = dev_get_drvdata(dev);
+
+	return excalibur_platform_profile_get_common(drv, profile);
+}
+
+static int excalibur_platform_profile_set(struct device *dev,
+					  enum platform_profile_option profile)
+{
+	struct excalibur_wmi_data *drv = dev_get_drvdata(dev);
+
+	return excalibur_platform_profile_set_common(drv, profile);
+}
+
+static const struct platform_profile_ops excalibur_platform_profile_ops = {
+	.probe       = excalibur_platform_profile_probe,
+	.profile_get = excalibur_platform_profile_get,
+	.profile_set = excalibur_platform_profile_set,
+};
+#else
+static int excalibur_platform_profile_get(struct platform_profile_handler *pprof,
+					  enum platform_profile_option *profile)
+{
+	struct excalibur_wmi_data *drv =
+		container_of(pprof, struct excalibur_wmi_data, pprof);
+
+	return excalibur_platform_profile_get_common(drv, profile);
+}
+
+static int excalibur_platform_profile_set(struct platform_profile_handler *pprof,
+					  enum platform_profile_option profile)
+{
+	struct excalibur_wmi_data *drv =
+		container_of(pprof, struct excalibur_wmi_data, pprof);
+
+	return excalibur_platform_profile_set_common(drv, profile);
+}
+
+static void excalibur_platform_profile_cleanup(void *data)
+{
+	platform_profile_remove();
+}
+#endif
 
 /* ================================================================
  * hwmon — fan speed monitoring + power plan control
@@ -748,6 +909,7 @@ static int excalibur_hwmon_write(struct device *dev, enum hwmon_sensor_types typ
 				 u32 attr, int channel, long val)
 {
 	struct excalibur_wmi_data *drv = dev_get_drvdata(dev->parent);
+	int ret;
 
 	if (type != hwmon_pwm || channel != 0)
 		return -EOPNOTSUPP;
@@ -755,7 +917,18 @@ static int excalibur_hwmon_write(struct device *dev, enum hwmon_sensor_types typ
 	if (!excalibur_power_plan_valid(drv, val))
 		return -EINVAL;
 
-	return excalibur_set_power_plan(drv, (u32)val);
+	ret = excalibur_set_power_plan(drv, (u32)val);
+	if (ret)
+		return ret;
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+	if (drv->ppdev)
+		platform_profile_notify(drv->ppdev);
+#else
+	platform_profile_notify();
+#endif
+
+	return 0;
 }
 
 static const struct hwmon_ops excalibur_hwmon_ops = {
@@ -868,6 +1041,31 @@ static int excalibur_wmi_probe(struct wmi_device *wdev, const void *context)
 		if (ret)
 			return ret;
 	}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+	drv->ppdev = devm_platform_profile_register(&wdev->dev, "excalibur-wmi",
+						    drv,
+						    &excalibur_platform_profile_ops);
+	if (IS_ERR(drv->ppdev))
+		return PTR_ERR(drv->ppdev);
+#else
+	drv->pprof.profile_get = excalibur_platform_profile_get;
+	drv->pprof.profile_set = excalibur_platform_profile_set;
+	set_bit(PLATFORM_PROFILE_LOW_POWER, drv->pprof.choices);
+	set_bit(PLATFORM_PROFILE_BALANCED, drv->pprof.choices);
+	if (!drv->has_new_power_plans)
+		set_bit(PLATFORM_PROFILE_BALANCED_PERFORMANCE,
+			drv->pprof.choices);
+	set_bit(PLATFORM_PROFILE_PERFORMANCE, drv->pprof.choices);
+
+	ret = platform_profile_register(&drv->pprof);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(&wdev->dev,
+				       excalibur_platform_profile_cleanup, NULL);
+	if (ret)
+		return ret;
+#endif
 
 	hwmon_dev = devm_hwmon_device_register_with_info(&wdev->dev,
 							 "excalibur_wmi", drv,

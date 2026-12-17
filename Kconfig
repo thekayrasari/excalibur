@@ -9,9 +9,10 @@ config EXCALIBUR_WMI
 	depends on HWMON
 	depends on DMI
 	depends on X86
+	select ACPI_PLATFORM_PROFILE
 	help
 	  Driver for Casper/Excalibur gaming laptops (G650, G670, G750,
-	  G770, G870, G900 and compatible models).
+	  G770, G870, G900, G911 and compatible models).
 
 	  Provides:
 	    - Per-zone RGB keyboard backlight control via the LED class
@@ -20,8 +21,10 @@ config EXCALIBUR_WMI
 	       static, blink, fade, heartbeat, wave, random, rainbow).
 	    - CPU and GPU fan speed monitoring via hwmon
 	      (/sys/class/hwmon/hwmonX/fan{1,2}_input).
-	    - Power plan selection (High Power / Gaming / Text Mode /
-	      Low Power) via hwmon pwm1.
+	    - Power profile management via the standard ACPI platform_profile
+	      interface (for power-profiles-daemon) and hwmon pwm1, supporting
+	      both legacy (10th-gen and older) and modern (11th-gen and newer)
+	      EC power profiles.
 
 	  The driver communicates with the firmware through the ACPI/WMI
 	  interface identified by GUID 644C5791-B7B0-4123-A90B-E93876E0DAAD.

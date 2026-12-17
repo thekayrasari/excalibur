@@ -276,7 +276,9 @@ Confirmed by hardware brute-force on G870 (BIOS CQ141). The mode occupies bits [
 
 ### Power Plan Values
 
-Sent as `a2` in a `EXCALIBUR_POWERPLAN` write command:
+Sent as `a2` in an `EXCALIBUR_POWERPLAN` (`0x0300`) write command.
+
+**Legacy models (10th-gen Intel and older, `has_new_power_plans = false`):**
 
 | Value | Plan |
 |---|---|
@@ -284,6 +286,14 @@ Sent as `a2` in a `EXCALIBUR_POWERPLAN` write command:
 | `2` | Gaming |
 | `3` | Text Mode |
 | `4` | Low Power |
+
+**Newer models (11th-gen Intel and newer / BIOS >= 262, `has_new_power_plans = true`):**
+
+| Value | Plan |
+|---|---|
+| `0` | High Performance |
+| `1` | Gaming |
+| `2` | Office (Power Saving) |
 
 ### Fan Speed Encoding
 
@@ -431,10 +441,15 @@ Fan speed cannot be set directly. The firmware ties fan curves to the active pow
 ## Power Plans
 
 ```bash
-# Read current plan
+# Read current raw EC plan
 cat /sys/class/hwmon/hwmon*/pwm1
 
-# Set plan
+# Set plan (11th-gen and newer: G770 CP221, G870, G911, ...)
+echo 0 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # High Performance
+echo 1 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # Gaming
+echo 2 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # Office
+
+# Set plan (10th-gen and older: G650, G670, G750, G900 CP131)
 echo 1 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # High Power
 echo 2 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # Gaming
 echo 3 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # Text Mode

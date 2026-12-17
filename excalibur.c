@@ -38,8 +38,11 @@ MODULE_LICENSE("GPL v2");
 #define EXCALIBUR_READ			0xfa00
 #define EXCALIBUR_WRITE			0xfb00
 #define EXCALIBUR_GET_HARDWAREINFO	0x0200
+#define EXCALIBUR_GET_BIOSINFO		0x0201
 #define EXCALIBUR_SET_LED		0x0100
 #define EXCALIBUR_POWERPLAN		0x0300
+
+#define EXCALIBUR_NEW_POWERPLAN_MIN_BIOS 262
 
 /* ================================================================
  * Keyboard RGB lighting — hardware protocol
@@ -95,12 +98,19 @@ MODULE_LICENSE("GPL v2");
 #define EXCALIBUR_ZONE_COUNT		4  /* keyboard zones + corners */
 #define EXCALIBUR_KBD_MAX_BRIGHTNESS	2
 
-/* Power plan values */
-enum excalibur_power_plan {
-	EXCALIBUR_PLAN_HIGH_POWER	= 1,
-	EXCALIBUR_PLAN_GAMING		= 2,
-	EXCALIBUR_PLAN_TEXT_MODE	= 3,
-	EXCALIBUR_PLAN_LOW_POWER	= 4,
+/* Legacy power plan values (10th-gen Intel and older) */
+enum excalibur_old_power_plan {
+	EXCALIBUR_OLD_PLAN_HIGH_POWER	= 1,
+	EXCALIBUR_OLD_PLAN_GAMING	= 2,
+	EXCALIBUR_OLD_PLAN_TEXT_MODE	= 3,
+	EXCALIBUR_OLD_PLAN_LOW_POWER	= 4,
+};
+
+/* New power plan values (11th-gen Intel and newer, BIOS >= 262) */
+enum excalibur_new_power_plan {
+	EXCALIBUR_NEW_PLAN_HIGH_PERF	= 0,
+	EXCALIBUR_NEW_PLAN_GAMING	= 1,
+	EXCALIBUR_NEW_PLAN_OFFICE	= 2,
 };
 
 /*
@@ -168,14 +178,17 @@ struct excalibur_zone {
 
 /**
  * struct excalibur_wmi_data - driver state container
- * @wdev:             WMI device handle
- * @has_raw_fanspeed: false on older models that need byte-swap
- * @lock:             mutex protecting all zone state + HW access
- * @zones:            0=left 1=middle 2=right 3=corners
+ * @wdev:                WMI device handle
+ * @has_raw_fanspeed:    false on older models that need byte-swap
+ * @has_new_power_plans: true on 11th-gen+ models (EC modes 0..2),
+ *                       false on older models (EC modes 1..4)
+ * @lock:                mutex protecting all zone state + HW access
+ * @zones:               0=left 1=middle 2=right 3=corners
  */
 struct excalibur_wmi_data {
 	struct wmi_device	*wdev;
 	bool			 has_raw_fanspeed;
+	bool			 has_new_power_plans;
 	struct mutex		 lock;
 	struct excalibur_zone	 zones[EXCALIBUR_ZONE_COUNT];
 };
@@ -202,22 +215,29 @@ static const char * const excalibur_zone_names[EXCALIBUR_ZONE_COUNT] = {
  * matched entry — no mutable file-scope globals, no TOCTOU window,
  * and safe for .no_singleton.
  *
- * has_raw_fanspeed: true  → firmware reports RPM as-is (newer gen)
- *                   false → firmware reports RPM big-endian (older gen,
- *                           10th-gen Intel CPUs); probe swaps with swab16()
+ * has_raw_fanspeed:    true  → firmware reports RPM as-is (newer gen)
+ *                      false → firmware reports RPM big-endian (older gen,
+ *                              10th-gen Intel CPUs); probe swaps with swab16()
+ * has_new_power_plans: true  → 11th-gen+ EC power plans (0=High Perf,
+ *                              1=Gaming, 2=Office)
+ *                      false → legacy EC power plans (1=High Power,
+ *                              2=Gaming, 3=Text Mode, 4=Low Power)
  * ================================================================ */
 
 struct excalibur_quirk {
 	bool has_raw_fanspeed;
+	bool has_new_power_plans;
 };
 
 /* Quirk instances — referenced by both DMI and WMI id tables */
 static const struct excalibur_quirk excalibur_quirk_old_gen = {
-	.has_raw_fanspeed = false,
+	.has_raw_fanspeed    = false,
+	.has_new_power_plans = false,
 };
 
 static const struct excalibur_quirk excalibur_quirk_new_gen = {
-	.has_raw_fanspeed = true,
+	.has_raw_fanspeed    = true,
+	.has_new_power_plans = true,
 };
 
 /* ================================================================
@@ -599,6 +619,56 @@ static struct attribute *excalibur_zone_attrs[] = {
 ATTRIBUTE_GROUPS(excalibur_zone);
 
 /* ================================================================
+ * Power plan helpers
+ *
+ * Legacy models (10th-gen Intel and older, has_new_power_plans=false):
+ *   1 = High Power, 2 = Gaming, 3 = Text Mode, 4 = Low Power
+ *
+ * Newer models (11th-gen Intel and newer, has_new_power_plans=true):
+ *   0 = High Performance, 1 = Gaming, 2 = Office
+ * ================================================================ */
+
+static bool excalibur_power_plan_valid(const struct excalibur_wmi_data *drv,
+				       long val)
+{
+	if (drv->has_new_power_plans)
+		return val >= EXCALIBUR_NEW_PLAN_HIGH_PERF &&
+		       val <= EXCALIBUR_NEW_PLAN_OFFICE;
+
+	return val >= EXCALIBUR_OLD_PLAN_HIGH_POWER &&
+	       val <= EXCALIBUR_OLD_PLAN_LOW_POWER;
+}
+
+static int excalibur_get_power_plan(struct excalibur_wmi_data *drv, u32 *plan)
+{
+	struct excalibur_wmi_args out = { 0 };
+	int ret;
+
+	mutex_lock(&drv->lock);
+	ret = excalibur_query(drv, EXCALIBUR_POWERPLAN, &out);
+	mutex_unlock(&drv->lock);
+	if (ret)
+		return ret;
+
+	*plan = out.a2;
+	return 0;
+}
+
+static int excalibur_set_power_plan(struct excalibur_wmi_data *drv, u32 plan)
+{
+	int ret;
+
+	if (!excalibur_power_plan_valid(drv, plan))
+		return -EINVAL;
+
+	mutex_lock(&drv->lock);
+	ret = excalibur_set(drv, EXCALIBUR_POWERPLAN, (u8)plan, 0);
+	mutex_unlock(&drv->lock);
+
+	return ret;
+}
+
+/* ================================================================
  * hwmon — fan speed monitoring + power plan control
  * ================================================================ */
 
@@ -631,13 +701,16 @@ static int excalibur_hwmon_read(struct device *dev, enum hwmon_sensor_types type
 {
 	struct excalibur_wmi_data *drv = dev_get_drvdata(dev->parent);
 	struct excalibur_wmi_args out = { 0 };
+	u32 plan;
 	int ret;
 
 	switch (type) {
 	case hwmon_fan:
 		if (channel > 1)
 			return -EINVAL;
+		mutex_lock(&drv->lock);
 		ret = excalibur_query(drv, EXCALIBUR_GET_HARDWAREINFO, &out);
+		mutex_unlock(&drv->lock);
 		if (ret)
 			return ret;
 		*val = excalibur_decode_fanspeed(drv,
@@ -647,10 +720,10 @@ static int excalibur_hwmon_read(struct device *dev, enum hwmon_sensor_types type
 	case hwmon_pwm:
 		if (channel != 0)
 			return -EOPNOTSUPP;
-		ret = excalibur_query(drv, EXCALIBUR_POWERPLAN, &out);
+		ret = excalibur_get_power_plan(drv, &plan);
 		if (ret)
 			return ret;
-		*val = (long)out.a2;
+		*val = (long)plan;
 		return 0;
 
 	default:
@@ -679,10 +752,10 @@ static int excalibur_hwmon_write(struct device *dev, enum hwmon_sensor_types typ
 	if (type != hwmon_pwm || channel != 0)
 		return -EOPNOTSUPP;
 
-	if (val < EXCALIBUR_PLAN_HIGH_POWER || val > EXCALIBUR_PLAN_LOW_POWER)
+	if (!excalibur_power_plan_valid(drv, val))
 		return -EINVAL;
 
-	return excalibur_set(drv, EXCALIBUR_POWERPLAN, (u32)val, 0);
+	return excalibur_set_power_plan(drv, (u32)val);
 }
 
 static const struct hwmon_ops excalibur_hwmon_ops = {
@@ -729,12 +802,13 @@ static int excalibur_wmi_probe(struct wmi_device *wdev, const void *context)
 		return ret;
 
 	/*
-	 * Resolve has_raw_fanspeed from the quirk pointer carried in context.
+	 * Resolve model quirks from the pointer carried in context.
 	 * context is set by the WMI id_table entry; fall back to DMI if it
 	 * is NULL (e.g. the driver was loaded manually against an unknown model).
 	 */
 	if (quirk) {
 		drv->has_raw_fanspeed = quirk->has_raw_fanspeed;
+		drv->has_new_power_plans = quirk->has_new_power_plans;
 		model_known = true;
 	} else {
 		const struct dmi_system_id *dmi_id;
@@ -743,17 +817,30 @@ static int excalibur_wmi_probe(struct wmi_device *wdev, const void *context)
 		if (dmi_id) {
 			quirk = dmi_id->driver_data;
 			drv->has_raw_fanspeed = quirk->has_raw_fanspeed;
+			drv->has_new_power_plans = quirk->has_new_power_plans;
 			model_known = true;
 		} else {
+			struct excalibur_wmi_args bios_info = { 0 };
+
 			drv->has_raw_fanspeed = true; /* safe default */
+			if (excalibur_query(drv, EXCALIBUR_GET_BIOSINFO,
+					    &bios_info) == 0 &&
+			    bios_info.a0 > 0) {
+				drv->has_new_power_plans =
+					bios_info.a0 >= EXCALIBUR_NEW_POWERPLAN_MIN_BIOS;
+			} else {
+				drv->has_new_power_plans = true;
+			}
 			model_known = false;
 		}
 	}
 
 	if (!model_known)
 		dev_warn(&wdev->dev,
-			 "Unrecognised model — defaulting has_raw_fanspeed=true. "
-			 "If fan speeds look wrong, see README: Adding New Models.\n");
+			 "Unrecognised model — defaulting has_raw_fanspeed=true, "
+			 "has_new_power_plans=%s. "
+			 "If fan speeds or power plans look wrong, see README: Adding New Models.\n",
+			 drv->has_new_power_plans ? "true" : "false");
 
 	for (i = 0; i < EXCALIBUR_ZONE_COUNT; i++) {
 		struct excalibur_zone *zone = &drv->zones[i];

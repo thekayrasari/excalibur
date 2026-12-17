@@ -21,6 +21,7 @@
 #include <linux/device.h>
 #include <linux/hwmon.h>
 #include <linux/leds.h>
+#include <linux/math.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_profile.h>
@@ -98,7 +99,12 @@ MODULE_LICENSE("GPL v2");
 
 #define EXCALIBUR_KBD_ZONE_COUNT	3  /* left, middle, right */
 #define EXCALIBUR_ZONE_COUNT		4  /* keyboard zones + corners */
-#define EXCALIBUR_KBD_MAX_BRIGHTNESS	2
+#define EXCALIBUR_KBD_MAX_BRIGHTNESS	100
+
+/* Hardware brightness nibble values (bits [27:24]) */
+#define EXCALIBUR_HW_ALPHA_OFF		0
+#define EXCALIBUR_HW_ALPHA_LOW		1
+#define EXCALIBUR_HW_ALPHA_HIGH		2
 
 /* Legacy power plan values (10th-gen Intel and older) */
 enum excalibur_old_power_plan {
@@ -389,11 +395,45 @@ static int excalibur_query(struct excalibur_wmi_data *drv, u16 cmd,
 static int excalibur_commit_zone(struct excalibur_wmi_data *drv,
 				 struct excalibur_zone *zone)
 {
-	u32 data = FIELD_PREP(EXCALIBUR_LED_MODE,  zone->mode)           |
-		   FIELD_PREP(EXCALIBUR_LED_ALPHA, zone->cdev.brightness) |
-		   FIELD_PREP(EXCALIBUR_LED_RED,   zone->r)               |
-		   FIELD_PREP(EXCALIBUR_LED_GREEN, zone->g)               |
-		   FIELD_PREP(EXCALIBUR_LED_BLUE,  zone->b);
+	unsigned int brightness = zone->cdev.brightness;
+	u8 alpha, r, g, b;
+	u32 data;
+
+	if (brightness == 0 || zone->mode == EXCALIBUR_MODE_OFF) {
+		alpha = EXCALIBUR_HW_ALPHA_OFF;
+		r = 0;
+		g = 0;
+		b = 0;
+	} else if (zone->mode == EXCALIBUR_MODE_RANDOM ||
+		   zone->mode == EXCALIBUR_MODE_RAINBOW) {
+		/*
+		 * Firmware ignores RGB in random/rainbow modes and only
+		 * respects the 2-step hardware alpha nibble.
+		 */
+		alpha = brightness <= 50 ? EXCALIBUR_HW_ALPHA_LOW :
+					   EXCALIBUR_HW_ALPHA_HIGH;
+		r = zone->r;
+		g = zone->g;
+		b = zone->b;
+	} else {
+		/*
+		 * Drive hardware alpha at max and scale RGB channels for
+		 * smooth 1–100% brightness across all color-based modes.
+		 */
+		alpha = EXCALIBUR_HW_ALPHA_HIGH;
+		r = DIV_ROUND_CLOSEST(zone->r * brightness,
+				      EXCALIBUR_KBD_MAX_BRIGHTNESS);
+		g = DIV_ROUND_CLOSEST(zone->g * brightness,
+				      EXCALIBUR_KBD_MAX_BRIGHTNESS);
+		b = DIV_ROUND_CLOSEST(zone->b * brightness,
+				      EXCALIBUR_KBD_MAX_BRIGHTNESS);
+	}
+
+	data = FIELD_PREP(EXCALIBUR_LED_MODE,  zone->mode) |
+	       FIELD_PREP(EXCALIBUR_LED_ALPHA, alpha)      |
+	       FIELD_PREP(EXCALIBUR_LED_RED,   r)          |
+	       FIELD_PREP(EXCALIBUR_LED_GREEN, g)          |
+	       FIELD_PREP(EXCALIBUR_LED_BLUE,  b);
 
 	return excalibur_set(drv, EXCALIBUR_SET_LED, zone->zone_id, data);
 }
@@ -427,27 +467,18 @@ static void excalibur_kbd_brightness_set(struct led_classdev *cdev,
 					 enum led_brightness brightness)
 {
 	struct excalibur_wmi_data *drv = lcdev_to_drv(cdev);
-	struct excalibur_zone *zone = lcdev_to_zone(cdev);
-	u32 data;
 	int i;
 
 	mutex_lock(&drv->lock);
 
-	/* Sync brightness cache for all keyboard zones. */
-	for (i = 0; i < EXCALIBUR_KBD_ZONE_COUNT; i++)
-		drv->zones[i].cdev.brightness = brightness;
-
 	/*
-	 * Broadcast to all keyboard zones at once.  We use this zone's
-	 * color/mode since the firmware treats them as shared per broadcast.
+	 * Sync brightness cache for all keyboard zones and commit each zone
+	 * individually so per-zone colors and modes are preserved.
 	 */
-	data = FIELD_PREP(EXCALIBUR_LED_MODE,  zone->mode)  |
-	       FIELD_PREP(EXCALIBUR_LED_ALPHA, brightness)   |
-	       FIELD_PREP(EXCALIBUR_LED_RED,   zone->r)      |
-	       FIELD_PREP(EXCALIBUR_LED_GREEN, zone->g)      |
-	       FIELD_PREP(EXCALIBUR_LED_BLUE,  zone->b);
-
-	excalibur_set(drv, EXCALIBUR_SET_LED, EXCALIBUR_ZONE_ALL_KBD, data);
+	for (i = 0; i < EXCALIBUR_KBD_ZONE_COUNT; i++) {
+		drv->zones[i].cdev.brightness = brightness;
+		excalibur_commit_zone(drv, &drv->zones[i]);
+	}
 
 	mutex_unlock(&drv->lock);
 }

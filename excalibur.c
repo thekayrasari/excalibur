@@ -20,8 +20,8 @@
 #include <linux/dmi.h>
 #include <linux/device.h>
 #include <linux/hwmon.h>
+#include <linux/led-class-multicolor.h>
 #include <linux/leds.h>
-#include <linux/math.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_profile.h>
@@ -99,7 +99,7 @@ MODULE_LICENSE("GPL v2");
 
 #define EXCALIBUR_KBD_ZONE_COUNT	3  /* left, middle, right */
 #define EXCALIBUR_ZONE_COUNT		4  /* keyboard zones + corners */
-#define EXCALIBUR_KBD_MAX_BRIGHTNESS	100
+#define EXCALIBUR_KBD_MAX_BRIGHTNESS	255
 
 /* Hardware brightness nibble values (bits [27:24]) */
 #define EXCALIBUR_HW_ALPHA_OFF		0
@@ -167,21 +167,19 @@ struct excalibur_wmi_args {
 
 /**
  * struct excalibur_zone - per-zone LED state cache
- * @cdev:    LED class device (exposes standard brightness sysfs attr)
+ * @mc_cdev: multicolor LED class device (brightness, multi_index, multi_intensity)
+ * @subleds: RGB sub-LED descriptors (0=red, 1=green, 2=blue, 0–255 each)
  * @zone_id: hardware zone identifier (EXCALIBUR_ZONE_*)
  * @mode:    cached animation mode (excalibur_led_mode nibble 0–7)
- * @r:       cached red component (0–255)
- * @g:       cached green component (0–255)
- * @b:       cached blue component (0–255)
  *
- * The cdev.brightness field (0–2) caches the current brightness.
+ * The mc_cdev.led_cdev.brightness field (0–255) caches the current brightness.
  * All fields are protected by excalibur_wmi_data.lock.
  */
 struct excalibur_zone {
-	struct led_classdev	cdev;
+	struct led_classdev_mc	mc_cdev;
+	struct mc_subled	subleds[3];
 	u8			zone_id;
 	u8			mode;
-	u8			r, g, b;
 };
 
 /**
@@ -395,7 +393,7 @@ static int excalibur_query(struct excalibur_wmi_data *drv, u16 cmd,
 static int excalibur_commit_zone(struct excalibur_wmi_data *drv,
 				 struct excalibur_zone *zone)
 {
-	unsigned int brightness = zone->cdev.brightness;
+	unsigned int brightness = zone->mc_cdev.led_cdev.brightness;
 	u8 alpha, r, g, b;
 	u32 data;
 
@@ -410,23 +408,21 @@ static int excalibur_commit_zone(struct excalibur_wmi_data *drv,
 		 * Firmware ignores RGB in random/rainbow modes and only
 		 * respects the 2-step hardware alpha nibble.
 		 */
-		alpha = brightness <= 50 ? EXCALIBUR_HW_ALPHA_LOW :
-					   EXCALIBUR_HW_ALPHA_HIGH;
-		r = zone->r;
-		g = zone->g;
-		b = zone->b;
+		alpha = brightness <= EXCALIBUR_KBD_MAX_BRIGHTNESS / 2 ?
+			EXCALIBUR_HW_ALPHA_LOW : EXCALIBUR_HW_ALPHA_HIGH;
+		r = zone->subleds[0].intensity;
+		g = zone->subleds[1].intensity;
+		b = zone->subleds[2].intensity;
 	} else {
 		/*
-		 * Drive hardware alpha at max and scale RGB channels for
-		 * smooth 1–100% brightness across all color-based modes.
+		 * Drive hardware alpha at max and scale RGB channels via the
+		 * multicolor LED helper for smooth 0–100% brightness.
 		 */
+		led_mc_calc_color_components(&zone->mc_cdev, brightness);
 		alpha = EXCALIBUR_HW_ALPHA_HIGH;
-		r = DIV_ROUND_CLOSEST(zone->r * brightness,
-				      EXCALIBUR_KBD_MAX_BRIGHTNESS);
-		g = DIV_ROUND_CLOSEST(zone->g * brightness,
-				      EXCALIBUR_KBD_MAX_BRIGHTNESS);
-		b = DIV_ROUND_CLOSEST(zone->b * brightness,
-				      EXCALIBUR_KBD_MAX_BRIGHTNESS);
+		r = zone->subleds[0].brightness;
+		g = zone->subleds[1].brightness;
+		b = zone->subleds[2].brightness;
 	}
 
 	data = FIELD_PREP(EXCALIBUR_LED_MODE,  zone->mode) |
@@ -450,15 +446,15 @@ static struct excalibur_wmi_data *lcdev_to_drv(struct led_classdev *cdev)
 
 static struct excalibur_zone *lcdev_to_zone(struct led_classdev *cdev)
 {
-	return container_of(cdev, struct excalibur_zone, cdev);
+	return container_of(lcdev_to_mccdev(cdev), struct excalibur_zone, mc_cdev);
 }
 
 /* ================================================================
  * LED brightness callbacks
  *
  * Keyboard zones: hardware propagates brightness to all three zones
- * whenever any one zone is written. Use ZONE_ALL_KBD to broadcast
- * the new brightness, and sync the cache for all kbd zones.
+ * whenever any one zone is written. Commit each keyboard zone with the
+ * new brightness so per-zone colors and modes are preserved.
  *
  * Corners: independent, always commit just the corners zone.
  * ================================================================ */
@@ -476,7 +472,7 @@ static void excalibur_kbd_brightness_set(struct led_classdev *cdev,
 	 * individually so per-zone colors and modes are preserved.
 	 */
 	for (i = 0; i < EXCALIBUR_KBD_ZONE_COUNT; i++) {
-		drv->zones[i].cdev.brightness = brightness;
+		drv->zones[i].mc_cdev.led_cdev.brightness = brightness;
 		excalibur_commit_zone(drv, &drv->zones[i]);
 	}
 
@@ -486,7 +482,7 @@ static void excalibur_kbd_brightness_set(struct led_classdev *cdev,
 static enum led_brightness excalibur_kbd_brightness_get(struct led_classdev *cdev)
 {
 	/* Firmware has no read-back; return cached value. */
-	return lcdev_to_zone(cdev)->cdev.brightness;
+	return lcdev_to_zone(cdev)->mc_cdev.led_cdev.brightness;
 }
 
 static void excalibur_corner_brightness_set(struct led_classdev *cdev,
@@ -496,14 +492,14 @@ static void excalibur_corner_brightness_set(struct led_classdev *cdev,
 	struct excalibur_zone *zone = lcdev_to_zone(cdev);
 
 	mutex_lock(&drv->lock);
-	zone->cdev.brightness = brightness;
+	zone->mc_cdev.led_cdev.brightness = brightness;
 	excalibur_commit_zone(drv, zone);
 	mutex_unlock(&drv->lock);
 }
 
 static enum led_brightness excalibur_corner_brightness_get(struct led_classdev *cdev)
 {
-	return lcdev_to_zone(cdev)->cdev.brightness;
+	return lcdev_to_zone(cdev)->mc_cdev.led_cdev.brightness;
 }
 
 /* ================================================================
@@ -541,9 +537,9 @@ static ssize_t color_store(struct device *dev, struct device_attribute *attr,
 		return -ERANGE;
 
 	mutex_lock(&drv->lock);
-	zone->r = (rgb >> 16) & 0xFF;
-	zone->g = (rgb >>  8) & 0xFF;
-	zone->b =  rgb        & 0xFF;
+	zone->subleds[0].intensity = (rgb >> 16) & 0xFF;
+	zone->subleds[1].intensity = (rgb >>  8) & 0xFF;
+	zone->subleds[2].intensity =  rgb        & 0xFF;
 	ret = excalibur_commit_zone(drv, zone);
 	mutex_unlock(&drv->lock);
 
@@ -1048,27 +1044,36 @@ static int excalibur_wmi_probe(struct wmi_device *wdev, const void *context)
 
 	for (i = 0; i < EXCALIBUR_ZONE_COUNT; i++) {
 		struct excalibur_zone *zone = &drv->zones[i];
+		struct led_classdev *cdev = &zone->mc_cdev.led_cdev;
 		bool is_corner = (i == EXCALIBUR_ZONE_COUNT - 1);
 
-		zone->zone_id          = excalibur_zone_ids[i];
-		zone->mode             = EXCALIBUR_MODE_STATIC;
-		zone->r                = 0xFF; /* default: white */
-		zone->g                = 0xFF;
-		zone->b                = 0xFF;
-		zone->cdev.name        = excalibur_zone_names[i];
-		zone->cdev.max_brightness = EXCALIBUR_KBD_MAX_BRIGHTNESS;
-		zone->cdev.brightness  = 0;
-		zone->cdev.groups      = excalibur_zone_groups;
+		zone->zone_id                = excalibur_zone_ids[i];
+		zone->mode                   = EXCALIBUR_MODE_STATIC;
+		zone->subleds[0].color_index = LED_COLOR_ID_RED;
+		zone->subleds[0].intensity   = 0xFF; /* default: white */
+		zone->subleds[1].color_index = LED_COLOR_ID_GREEN;
+		zone->subleds[1].intensity   = 0xFF;
+		zone->subleds[2].color_index = LED_COLOR_ID_BLUE;
+		zone->subleds[2].intensity   = 0xFF;
+
+		zone->mc_cdev.num_colors     = ARRAY_SIZE(zone->subleds);
+		zone->mc_cdev.subled_info    = zone->subleds;
+
+		cdev->name                   = excalibur_zone_names[i];
+		cdev->max_brightness         = EXCALIBUR_KBD_MAX_BRIGHTNESS;
+		cdev->brightness             = 0;
+		cdev->groups                 = excalibur_zone_groups;
 
 		if (is_corner) {
-			zone->cdev.brightness_set = excalibur_corner_brightness_set;
-			zone->cdev.brightness_get = excalibur_corner_brightness_get;
+			cdev->brightness_set = excalibur_corner_brightness_set;
+			cdev->brightness_get = excalibur_corner_brightness_get;
 		} else {
-			zone->cdev.brightness_set = excalibur_kbd_brightness_set;
-			zone->cdev.brightness_get = excalibur_kbd_brightness_get;
+			cdev->brightness_set = excalibur_kbd_brightness_set;
+			cdev->brightness_get = excalibur_kbd_brightness_get;
 		}
 
-		ret = devm_led_classdev_register(&wdev->dev, &zone->cdev);
+		ret = devm_led_classdev_multicolor_register(&wdev->dev,
+							    &zone->mc_cdev);
 		if (ret)
 			return ret;
 	}

@@ -6,6 +6,7 @@ config EXCALIBUR_WMI
 	tristate "Excalibur gaming laptop WMI driver"
 	depends on ACPI_WMI
 	depends on LEDS_CLASS
+	depends on LEDS_CLASS_MULTICOLOR
 	depends on HWMON
 	depends on DMI
 	depends on X86

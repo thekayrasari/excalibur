@@ -22,6 +22,7 @@
 #include <linux/hwmon.h>
 #include <linux/led-class-multicolor.h>
 #include <linux/leds.h>
+#include <linux/math.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_profile.h>
@@ -105,6 +106,7 @@ MODULE_LICENSE("GPL v2");
 #define EXCALIBUR_HW_ALPHA_OFF		0
 #define EXCALIBUR_HW_ALPHA_LOW		1
 #define EXCALIBUR_HW_ALPHA_HIGH		2
+#define EXCALIBUR_HW_ALPHA_LOW_MAX	(EXCALIBUR_KBD_MAX_BRIGHTNESS / 2)
 
 /* Legacy power plan values (10th-gen Intel and older) */
 enum excalibur_old_power_plan {
@@ -408,18 +410,28 @@ static int excalibur_commit_zone(struct excalibur_wmi_data *drv,
 		 * Firmware ignores RGB in random/rainbow modes and only
 		 * respects the 2-step hardware alpha nibble.
 		 */
-		alpha = brightness <= EXCALIBUR_KBD_MAX_BRIGHTNESS / 2 ?
+		alpha = brightness <= EXCALIBUR_HW_ALPHA_LOW_MAX ?
 			EXCALIBUR_HW_ALPHA_LOW : EXCALIBUR_HW_ALPHA_HIGH;
 		r = zone->subleds[0].intensity;
 		g = zone->subleds[1].intensity;
 		b = zone->subleds[2].intensity;
 	} else {
 		/*
-		 * Drive hardware alpha at max and scale RGB channels via the
-		 * multicolor LED helper for smooth 0–100% brightness.
+		 * Split-range hybrid dimming:
+		 *   1..127   -> hardware alpha=1 (Low), RGB scaled across 1..255
+		 *   128..255 -> hardware alpha=2 (High), RGB scaled across 128..255
 		 */
-		led_mc_calc_color_components(&zone->mc_cdev, brightness);
-		alpha = EXCALIBUR_HW_ALPHA_HIGH;
+		unsigned int scaled;
+
+		if (brightness <= EXCALIBUR_HW_ALPHA_LOW_MAX) {
+			alpha = EXCALIBUR_HW_ALPHA_LOW;
+			scaled = DIV_ROUND_CLOSEST(brightness * EXCALIBUR_KBD_MAX_BRIGHTNESS,
+						   EXCALIBUR_HW_ALPHA_LOW_MAX);
+		} else {
+			alpha = EXCALIBUR_HW_ALPHA_HIGH;
+			scaled = brightness;
+		}
+		led_mc_calc_color_components(&zone->mc_cdev, scaled);
 		r = zone->subleds[0].brightness;
 		g = zone->subleds[1].brightness;
 		b = zone->subleds[2].brightness;

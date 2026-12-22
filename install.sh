@@ -35,15 +35,20 @@ MODULES_LOAD_DIR="/etc/modules-load.d"
 DKMS_SRC_DIR="/usr/src/${DKMS_NAME}-${DKMS_VERSION}"
 CONTROL_PANEL_SRC="control-panel.py"
 CONTROL_PANEL_DEST="/usr/local/lib/excalibur-control-panel.py"
-CONTROL_PANEL_VENV="/usr/local/lib/excalibur-panel-venv"
-CONTROL_PANEL_PYTHON="${CONTROL_PANEL_VENV}/bin/python"
+LEGACY_PANEL_VENV="/usr/local/lib/excalibur-panel-venv"
 CONTROL_PANEL_BIN="/usr/local/bin/excalibur-panel"
 UDEV_RULES_FILE="/etc/udev/rules.d/99-excalibur.rules"
-DESKTOP_FILE="/usr/share/applications/excalibur-panel.desktop"
+APP_ID="io.github.thekayrasari.Excalibur"
+ICON_SRC="icons/hicolor/scalable/apps/${APP_ID}.svg"
+ICON_DIR="/usr/share/icons/hicolor"
+ICON_DEST="${ICON_DIR}/scalable/apps/${APP_ID}.svg"
+DESKTOP_FILE="/usr/share/applications/${APP_ID}.desktop"
+LEGACY_DESKTOP_FILE="/usr/share/applications/excalibur-panel.desktop"
 INITRAMFS_CMD=""
 PYTHON_BIN="python3"
 PKG_INSTALL=""
 HEADERS_PKG=""
+GTK_PKGS=""
 COMPILER=""       # "gcc" or "clang" — detected at runtime from /proc/version
 MAKE_FLAGS=""     # extra flags forwarded to every make invocation
 
@@ -98,21 +103,25 @@ detect_distro() {
             INITRAMFS_CMD="mkinitcpio -P"
             PKG_INSTALL="pacman -S --noconfirm"
             HEADERS_PKG="linux-headers"
+            GTK_PKGS="python-gobject gtk4 libadwaita"
             ;;
         ubuntu|debian|linuxmint|pop|pardus)
             INITRAMFS_CMD="update-initramfs -u"
             PKG_INSTALL="apt-get install -y"
             HEADERS_PKG="linux-headers-$(uname -r)"
+            GTK_PKGS="python3-gi gir1.2-gtk-4.0 gir1.2-adw-1"
             ;;
         fedora|centos|rhel|rocky|almalinux)
             INITRAMFS_CMD="dracut --force"
             PKG_INSTALL="dnf install -y"
             HEADERS_PKG="kernel-devel"
+            GTK_PKGS="python3-gobject gtk4 libadwaita"
             ;;
         opensuse*|suse)
             INITRAMFS_CMD="mkinitrd"
             PKG_INSTALL="zypper install -y"
             HEADERS_PKG="kernel-devel"
+            GTK_PKGS="python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1"
             ;;
         *)
             warn "Unrecognised distro '${DISTRO_ID}'. initramfs update will be skipped."
@@ -209,12 +218,11 @@ check_python() {
     ok "Python found: ${ver}"
 }
 
-check_textual() {
-    if [[ -x "${CONTROL_PANEL_PYTHON}" ]] && \
-       "${CONTROL_PANEL_PYTHON}" -c "import textual" 2>/dev/null; then
+check_gtk() {
+    if "$PYTHON_BIN" -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); from gi.repository import Gtk, Adw" 2>/dev/null; then
         local ver
-        ver=$("${CONTROL_PANEL_PYTHON}" -c "import textual; print(textual.__version__)" 2>/dev/null)
-        ok "Textual ${ver} already installed in ${CONTROL_PANEL_VENV}"
+        ver=$("$PYTHON_BIN" -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); from gi.repository import Gtk, Adw; print(f'GTK {Gtk.get_major_version()}.{Gtk.get_minor_version()}, libadwaita {Adw.get_major_version()}.{Adw.get_minor_version()}')" 2>/dev/null)
+        ok "System GTK bindings available (${ver})"
         return 0
     fi
     return 1
@@ -232,33 +240,21 @@ check_dkms() {
     return 1
 }
 
-create_control_panel_venv() {
-    if [[ -x "${CONTROL_PANEL_PYTHON}" ]]; then
-        ok "Virtual environment already exists: ${CONTROL_PANEL_VENV}"
-        return 0
-    fi
-
-    step "Creating global virtual environment at ${CONTROL_PANEL_VENV}"
-    if ! "$PYTHON_BIN" -m venv "${CONTROL_PANEL_VENV}"; then
-        err "Could not create virtual environment at ${CONTROL_PANEL_VENV}."
-        info "On Debian/Ubuntu, install python3-venv: sudo apt install python3-venv"
+install_gtk() {
+    if [[ -z "$PKG_INSTALL" || -z "$GTK_PKGS" ]]; then
+        err "Automatic GTK4/libadwaita installation is not configured for '${DISTRO_ID}'."
+        info "Install PyGObject, GTK4, and libadwaita using your distribution package manager."
         return 1
     fi
-    chmod -R a+rX "${CONTROL_PANEL_VENV}"
-    ok "Virtual environment created: ${CONTROL_PANEL_VENV}"
-}
 
-install_textual() {
-    create_control_panel_venv || return 1
-
-    step "Installing Textual into ${CONTROL_PANEL_VENV}"
-    if "${CONTROL_PANEL_PYTHON}" -m pip install --upgrade textual; then
-        chmod -R a+rX "${CONTROL_PANEL_VENV}"
-        ok "Textual installed in ${CONTROL_PANEL_VENV}"
+    step "Installing GTK4 and libadwaita system packages (${GTK_PKGS})"
+    # shellcheck disable=SC2086
+    if ${PKG_INSTALL} ${GTK_PKGS}; then
+        ok "GTK4 and libadwaita installed"
         return 0
     fi
-    err "Could not install Textual into ${CONTROL_PANEL_VENV}."
-    info "Try: sudo ${CONTROL_PANEL_PYTHON} -m pip install textual"
+    err "Could not install GTK4/libadwaita packages."
+    info "Try: sudo ${PKG_INSTALL} ${GTK_PKGS}"
     return 1
 }
 
@@ -411,8 +407,8 @@ install_udev_rules() {
 
 # Keyboard LED zones
 SUBSYSTEM=="leds", KERNEL=="excalibur*", \
-    RUN+="/bin/sh -c 'chown root:wheel /sys%p/brightness /sys%p/color /sys%p/mode /sys%p/raw 2>/dev/null; chmod g+w /sys%p/brightness /sys%p/color /sys%p/mode /sys%p/raw 2>/dev/null'", \
-    RUN+="/bin/sh -c 'chown root:sudo  /sys%p/brightness /sys%p/color /sys%p/mode /sys%p/raw 2>/dev/null; chmod g+w /sys%p/brightness /sys%p/color /sys%p/mode /sys%p/raw 2>/dev/null'"
+    RUN+="/bin/sh -c 'chown root:wheel /sys%p/brightness /sys%p/multi_intensity /sys%p/color /sys%p/mode /sys%p/raw 2>/dev/null; chmod g+w /sys%p/brightness /sys%p/multi_intensity /sys%p/color /sys%p/mode /sys%p/raw 2>/dev/null'", \
+    RUN+="/bin/sh -c 'chown root:sudo  /sys%p/brightness /sys%p/multi_intensity /sys%p/color /sys%p/mode /sys%p/raw 2>/dev/null; chmod g+w /sys%p/brightness /sys%p/multi_intensity /sys%p/color /sys%p/mode /sys%p/raw 2>/dev/null'"
 
 # hwmon (fan speeds + power plan)
 SUBSYSTEM=="hwmon", ATTR{name}=="excalibur_wmi", \
@@ -445,47 +441,64 @@ install_control_panel() {
 
     mkdir -p "$(dirname "${CONTROL_PANEL_DEST}")"
     cp "${CONTROL_PANEL_SRC}" "${CONTROL_PANEL_DEST}"
-    chmod 644 "${CONTROL_PANEL_DEST}"
+    chmod 755 "${CONTROL_PANEL_DEST}"
     ok "Control panel source: ${CONTROL_PANEL_DEST}"
-
-    local launcher_python="${PYTHON_BIN}"
-    if [[ -x "${CONTROL_PANEL_PYTHON}" ]]; then
-        launcher_python="${CONTROL_PANEL_PYTHON}"
-    fi
 
     cat > "${CONTROL_PANEL_BIN}" <<LAUNCHER
 #!/bin/bash
 # Excalibur Control Panel launcher — auto-generated by installer
-exec "${launcher_python}" "${CONTROL_PANEL_DEST}" "\$@"
+exec "${PYTHON_BIN}" "${CONTROL_PANEL_DEST}" "\$@"
 LAUNCHER
     chmod 755 "${CONTROL_PANEL_BIN}"
     ok "Launcher: ${CONTROL_PANEL_BIN}"
+
+    install_app_icon
+}
+
+install_app_icon() {
+    if [[ ! -f "${ICON_SRC}" ]]; then
+        warn "App icon not found at ${ICON_SRC}; skipping icon install"
+        return 0
+    fi
+    install -Dm644 "${ICON_SRC}" "${ICON_DEST}"
+    if command -v gtk-update-icon-cache &>/dev/null; then
+        gtk-update-icon-cache -q -f -t "${ICON_DIR}" 2>/dev/null || true
+    fi
+    ok "App icon: ${ICON_DEST}"
 }
 
 uninstall_control_panel() {
     step "Removing control panel"
-    rm -f "${CONTROL_PANEL_DEST}" "${CONTROL_PANEL_BIN}" "${DESKTOP_FILE}"
-    rm -rf "${CONTROL_PANEL_VENV}"
-    ok "Control panel and virtual environment removed"
+    rm -f "${CONTROL_PANEL_DEST}" "${CONTROL_PANEL_BIN}" "${DESKTOP_FILE}" "${LEGACY_DESKTOP_FILE}" "${ICON_DEST}"
+    rm -rf "${LEGACY_PANEL_VENV}"
+    if command -v gtk-update-icon-cache &>/dev/null; then
+        gtk-update-icon-cache -q -f -t "${ICON_DIR}" 2>/dev/null || true
+    fi
+    ok "Control panel removed"
 }
 
 install_desktop_entry() {
     step "Installing desktop entry"
+    rm -f "${LEGACY_DESKTOP_FILE}"
     mkdir -p "$(dirname "${DESKTOP_FILE}")"
     cat > "${DESKTOP_FILE}" <<DESKTOP
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Excalibur Control Panel
+Name=Excalibur Control Center
 GenericName=Laptop Control Panel
 Comment=RGB lighting, fan monitoring and power plan control for Excalibur laptops
 Exec=${CONTROL_PANEL_BIN}
-Icon=input-keyboard
-Terminal=true
+Icon=${APP_ID}
+Terminal=false
 Categories=System;HardwareSettings;
 Keywords=excalibur;rgb;keyboard;fan;laptop;
-StartupNotify=false
+StartupNotify=true
+StartupWMClass=${APP_ID}
 DESKTOP
+    if command -v update-desktop-database &>/dev/null; then
+        update-desktop-database -q "$(dirname "${DESKTOP_FILE}")" 2>/dev/null || true
+    fi
     ok "Desktop entry: ${DESKTOP_FILE}"
 }
 
@@ -520,10 +533,9 @@ verify_install() {
         && ok "Control panel launcher ready: excalibur-panel" \
         || warn "Control panel launcher not found"
 
-    [[ -x "${CONTROL_PANEL_PYTHON}" ]] && \
-    "${CONTROL_PANEL_PYTHON}" -c "import textual" 2>/dev/null \
-        && ok "Textual library available (${CONTROL_PANEL_VENV})" \
-        || warn "Textual not importable — run: sudo ${CONTROL_PANEL_PYTHON} -m pip install textual"
+    "$PYTHON_BIN" -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); from gi.repository import Gtk, Adw" 2>/dev/null \
+        && ok "GTK4 + libadwaita bindings available" \
+        || warn "GTK4 + libadwaita not importable — install: ${PKG_INSTALL:-<pkgmgr>} ${GTK_PKGS:-python3-gobject gtk4 libadwaita}"
 
     divider
 }
@@ -533,7 +545,7 @@ interactive_install() {
     print_banner
 
     echo -e "  ${W}Welcome to the Excalibur WMI installer.${NC}"
-    echo -e "  ${D}This wizard installs the kernel driver and TUI control panel.${NC}"
+    echo -e "  ${D}This wizard installs the kernel driver and GTK4 control panel.${NC}"
     echo ""
     echo -e "  ${D}System : ${W}${DISTRO_NAME:-Unknown}${NC}  |  Kernel: ${W}$(uname -r)${NC}  |  Compiler: ${W}${COMPILER}${NC}"
     echo ""
@@ -577,14 +589,14 @@ interactive_install() {
     echo ""
     echo -e "  ${M}── Control Panel ─────────────────────────────────────────────${NC}"
     INSTALL_PANEL=false
-    INSTALL_TEXTUAL=false
-    if ask "Install the Excalibur TUI control panel?"; then
+    INSTALL_GTK=false
+    if ask "Install the Excalibur GTK4 control panel?"; then
         INSTALL_PANEL=true
-        if check_textual; then
-            INSTALL_TEXTUAL=false
+        if check_gtk; then
+            INSTALL_GTK=false
         else
-            warn "Textual is not installed."
-            ask "Install Textual automatically?" && INSTALL_TEXTUAL=true || INSTALL_TEXTUAL=false
+            warn "GTK4 / libadwaita Python bindings are not installed."
+            ask "Install them automatically via your package manager?" && INSTALL_GTK=true || INSTALL_GTK=false
         fi
     fi
 
@@ -594,7 +606,7 @@ interactive_install() {
     echo -e "  ${D}udev rules let you run the control panel without sudo.${NC}"
     INSTALL_UDEV=false
     ask "Install udev rules (recommended)?" && INSTALL_UDEV=true || INSTALL_UDEV=false
-    [[ "$INSTALL_UDEV" == false ]] && warn "You will need sudo to run the control panel."
+    [[ "$INSTALL_UDEV" == false ]] && warn "Without udev rules, the control panel will be read-only."
 
     # Desktop
     echo ""
@@ -615,7 +627,7 @@ interactive_install() {
     else
         info "  ○ Kernel driver (skip)"
     fi
-    [[ "$INSTALL_TEXTUAL"  == true ]] && info "  ✦ Textual library"           || info "  ○ Textual (skip)"
+    [[ "$INSTALL_GTK"      == true ]] && info "  ✦ GTK4 + libadwaita (${GTK_PKGS})" || info "  ○ GTK4 packages (skip)"
     [[ "$INSTALL_PANEL"    == true ]] && info "  ✦ Control panel  →  ${CONTROL_PANEL_BIN}" || info "  ○ Control panel (skip)"
     [[ "$INSTALL_UDEV"     == true ]] && info "  ✦ udev rules (no-sudo access)" || info "  ○ udev rules (skip)"
     [[ "$INSTALL_DESKTOP"  == true ]] && info "  ✦ Desktop entry"              || info "  ○ Desktop entry (skip)"
@@ -635,7 +647,7 @@ interactive_install() {
             install_driver
         fi
     fi
-    [[ "$INSTALL_TEXTUAL" == true ]] && install_textual
+    [[ "$INSTALL_GTK"     == true ]] && install_gtk
     [[ "$INSTALL_PANEL"   == true ]] && install_control_panel
     [[ "$INSTALL_UDEV"    == true ]] && install_udev_rules
     [[ "$INSTALL_DESKTOP" == true ]] && install_desktop_entry
@@ -651,7 +663,7 @@ interactive_install() {
     if [[ "$INSTALL_UDEV" == true ]]; then
         echo -e "    ${C}excalibur-panel${NC}     ${D}(no sudo needed after re-login)${NC}"
     else
-        echo -e "    ${C}sudo excalibur-panel${NC}"
+        echo -e "    ${C}excalibur-panel${NC}     ${D}(read-only — install udev rules for write access)${NC}"
     fi
     echo ""
     echo -e "  ${D}Reload driver if needed:  sudo modprobe excalibur${NC}"
@@ -690,7 +702,7 @@ case "${1:-}" in
         check_build_tools    || exit 1
         check_kernel_headers || exit 1
         check_python         || exit 1
-        check_textual        || install_textual
+        check_gtk            || install_gtk
         build_driver
         install_driver
         install_control_panel
@@ -711,7 +723,7 @@ case "${1:-}" in
         step "Non-interactive DKMS install"
         check_dkms           || exit 1
         check_python         || exit 1
-        check_textual        || install_textual
+        check_gtk            || install_gtk
         install_dkms_driver
         install_control_panel
         install_udev_rules

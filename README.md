@@ -1,7 +1,7 @@
 # excalibur wmi driver
 
-Linux kernel WMI driver for Excalibur gaming laptops.  
-Provides per-zone RGB keyboard control, fan speed monitoring, and power plan management via the ACPI/WMI interface.
+Linux kernel WMI driver for Casper Excalibur gaming laptops.  
+Provides per-zone RGB keyboard control, fan speed monitoring, power profile management (`platform_profile` + `hwmon`), and a native GTK4 + Libadwaita control panel via the ACPI/WMI interface.
 
 ---
 
@@ -22,29 +22,32 @@ Provides per-zone RGB keyboard control, fan speed monitoring, and power plan man
 - [Debugging](#debugging)
 - [Adding New Models](#adding-new-models)
 - [Known Limitations](#known-limitations)
+- [Credits and License](#credits-and-license)
 
 ---
 
 ## Supported Models
 
-| Model | BIOS | `has_raw_fanspeed` | Status |
-|---|---|---|---|
-| EXCALIBUR G650 | any | `false` | Supported |
-| EXCALIBUR G670 | any | `false` | Supported |
-| EXCALIBUR G750 | any | `false` | Supported |
-| EXCALIBUR G900 | CP131 | `false` | Supported |
-| EXCALIBUR G870 | CQ141 | `true` | Supported |
-| EXCALIBUR G770 | CP221 | `true` | Supported |
+| Model | BIOS | `has_raw_fanspeed` | `has_new_power_plans` | Status |
+|---|---|---|---|---|
+| EXCALIBUR G650 | any | `false` | `false` | Supported |
+| EXCALIBUR G670 | any | `false` | `false` | Supported |
+| EXCALIBUR G750 | any | `false` | `false` | Supported |
+| EXCALIBUR G900 | CP131 | `false` | `false` | Supported |
+| EXCALIBUR G870 | CQ141 | `true` | `true` | Supported |
+| EXCALIBUR G770 | CP221 | `true` | `true` | Supported |
+| EXCALIBUR G911 | CP132 | `true` | `true` | Supported |
 
-If your model is not listed, the driver will still load and function but will emit a warning in `dmesg`. See [Adding New Models](#adding-new-models).
+If your model is not listed, the driver still loads and warns in `dmesg`, defaulting `has_raw_fanspeed` to `true` and probing `has_new_power_plans` from `EXCALIBUR_GET_BIOSINFO` (`BIOS >= 262`, falling back to `true` if unavailable). See [Adding New Models](#adding-new-models).
 
-The `has_raw_fanspeed` flag controls whether the fan speed register value is used as-is (`true`) or needs a byte-swap (`false`). Older models with Intel 10th gen CPUs or earlier return fan speed in big-endian byte order; newer models return it natively. The DMI table encodes the correct value per model so no user configuration is needed.
+- `has_raw_fanspeed`: Older models (10th-gen Intel and earlier) return fan RPM in big-endian byte order and need `swab16()`; newer models report native little-endian values.
+- `has_new_power_plans`: Older models expose 4 EC power plans (`1–4`); 11th-gen and newer models expose 3 EC power plans (`0–2`).
 
 ---
 
 ## Prerequisites
 
-**Kernel version:** 5.15 minimum. `devm_mutex_init()` requires 6.4+. If you are on an older kernel, replace `devm_mutex_init()` with `mutex_init()` and add a manual `mutex_destroy()` in a `remove` callback.
+**Kernel version:** 5.15 minimum. `devm_mutex_init()` requires 6.4+ (on older kernels, use `mutex_init()` and call `mutex_destroy()` in a `remove` callback). On kernels 6.14+, the driver uses `devm_platform_profile_register()`; older kernels fall back to `platform_profile_register()`.
 
 **Build tools:**
 
@@ -57,17 +60,20 @@ sudo pacman -S base-devel linux-headers
 
 # Fedora
 sudo dnf install make gcc kernel-devel
+
+# openSUSE
+sudo zypper install make gcc kernel-devel
 ```
 
 **Clang-built kernels (CachyOS, some Arch configs):**
 
-The installer detects the compiler used to build the running kernel from `/proc/version` and sets the correct flags automatically. If you are building manually on a clang-built kernel, use:
+`install.sh` detects the compiler from `/proc/version` and passes `CC=clang LLVM=1 LLVM_IAS=1` automatically. For manual builds:
 
 ```bash
 make CC=clang LLVM=1 LLVM_IAS=1
 ```
 
-You will also need the `clang` and `llvm` packages in addition to `make`. Using `gcc` on a clang-built kernel risks ABI issues and is not supported.
+You need `clang` and `llvm` installed alongside `make`. Mixing `gcc` with a clang-built kernel is unsupported.
 
 **Verify WMI GUID is exposed by firmware:**
 
@@ -75,7 +81,7 @@ You will also need the `clang` and `llvm` packages in addition to `make`. Using 
 ls /sys/bus/wmi/devices/ | grep 644C5791
 ```
 
-If nothing is returned, the firmware does not expose the WMI interface and the driver will not bind. This is a firmware limitation and cannot be worked around in software.
+If nothing is returned, the firmware does not expose the WMI interface and the driver will not bind.
 
 ---
 
@@ -83,7 +89,7 @@ If nothing is returned, the firmware does not expose the WMI interface and the d
 
 ### Arch-based distros (CachyOS, Manjaro, EndeavourOS)
 
-The headers package name must match your kernel variant. Find yours with `uname -r` and install the corresponding package before running the installer:
+Install the headers matching your kernel variant before running the installer:
 
 | `uname -r` contains | Headers package |
 |---|---|
@@ -98,40 +104,49 @@ The headers package name must match your kernel variant. Find yours with `uname 
 sudo pacman -S linux-cachyos-headers
 ```
 
-Then proceed with the standard install:
-
-```bash
-sudo ./install.sh install
-```
-
-The installer detects that CachyOS kernels are built with clang and passes `CC=clang LLVM=1 LLVM_IAS=1` to `make` automatically.
-
-### Temporary (current session only, safe for testing)
+### Installer (`install.sh`)
 
 ```bash
 git clone https://github.com/thekayrasari/excalibur
 cd excalibur
+
+# Interactive wizard (recommended)
+sudo ./install.sh
+
+# Non-interactive DKMS install (auto-rebuilds on kernel upgrades)
+sudo ./install.sh dkms-install
+
+# Non-interactive manual install
+sudo ./install.sh install
+```
+
+The installer can set up:
+- **Kernel module:** built via DKMS (`/usr/src/excalibur-wmi-1.0.0`) or installed manually to `/lib/modules/$(uname -r)/extra/excalibur.ko`, plus `/etc/modules-load.d/excalibur.conf` for boot auto-load.
+- **udev rules:** `/etc/udev/rules.d/99-excalibur.rules` granting `wheel`/`sudo` write access to LED and `hwmon` sysfs attributes.
+- **Control panel:** `/usr/local/lib/excalibur-control-panel.py` and launcher `/usr/local/bin/excalibur-panel`, plus system GTK4/Libadwaita bindings if missing.
+- **App icon:** `/usr/share/icons/hicolor/scalable/apps/io.github.thekayrasari.Excalibur.svg`.
+- **Desktop entry:** `/usr/share/applications/io.github.thekayrasari.Excalibur.desktop` (removes any legacy `excalibur-panel.desktop`).
+
+### Temporary (current session only, safe for testing)
+
+```bash
 make
 sudo insmod excalibur.ko
 ```
 
-The module will be unloaded on reboot. Nothing is written to `/lib/modules/`.
-
-### Permanent
-
-```bash
-sudo ./install.sh install
-```
-
-This builds the module, copies it to `/lib/modules/$(uname -r)/extra/`, runs `depmod -a`, writes `/etc/modules-load.d/excalibur.conf` for auto-loading, and updates initramfs.
+The module is unloaded on reboot and nothing is written to `/lib/modules/`.
 
 ### Uninstall
 
 ```bash
+# Manual install
 sudo ./install.sh uninstall
+
+# DKMS install
+sudo ./install.sh dkms-uninstall
 ```
 
-Or manually:
+Or remove the module manually:
 
 ```bash
 sudo rmmod excalibur
@@ -146,58 +161,60 @@ sudo depmod -a
 
 ### State Container
 
-All mutable driver state lives in `struct excalibur_wmi_data`, allocated with `devm_kzalloc` during probe and attached to the WMI device via `dev_set_drvdata`. This eliminates global variables and makes the driver safe for concurrent sysfs access.
+All mutable driver state lives in `struct excalibur_wmi_data`, allocated with `devm_kzalloc` during probe and attached to the WMI device via `dev_set_drvdata`. No mutable file-scope globals are used.
 
 ```c
 struct excalibur_wmi_data {
-    struct wmi_device    *wdev;
-    bool                  has_raw_fanspeed;
-    struct mutex          lock;             /* protects zones[] + HW access */
-    struct excalibur_zone zones[4];         /* left, middle, right, corners */
+    struct wmi_device     *wdev;
+    bool                   has_raw_fanspeed;
+    bool                   has_new_power_plans;
+    struct mutex           lock;                       /* protects zones[] + HW access */
+    struct excalibur_zone  zones[EXCALIBUR_ZONE_COUNT]; /* left, middle, right, corners */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+    struct device         *ppdev;
+#else
+    struct platform_profile_handler pprof;
+#endif
 };
 ```
 
 ### Per-Zone LED State
 
-Each of the four hardware LED zones has its own `struct excalibur_zone`, which embeds a `struct led_classdev` and caches the zone's current color, mode, and brightness. The LED core registers each zone as a separate device under `/sys/class/leds/`.
+Each of the four hardware zones embeds a `struct led_classdev_mc` (multicolor LED class device) with three RGB sub-LED descriptors (`red`, `green`, `blue`, each `0–255`):
 
 ```c
 struct excalibur_zone {
-    struct led_classdev  cdev;     /* brightness + extra groups */
-    u8                   zone_id;  /* hardware zone ID (0x03–0x07) */
-    u8                   mode;     /* animation mode nibble (0–7) */
-    u8                   r, g, b;  /* color cache (0–255 each) */
+    struct led_classdev_mc  mc_cdev;    /* brightness (0–255), multi_index, multi_intensity */
+    struct mc_subled        subleds[3]; /* R, G, B descriptors */
+    u8                      zone_id;    /* hardware zone ID (0x03–0x07) */
+    u8                      mode;       /* animation mode nibble (0–7) */
 };
 ```
 
-Brightness is stored in `cdev.brightness` (0–2) and is part of the same state.
+The custom sysfs attribute group (`color`, `mode`, `available_modes`, `raw`) is attached via `devm_device_add_group()` after `devm_led_classdev_multicolor_register()` so it coexists with the standard multicolor attributes (`multi_index`, `multi_intensity`).
 
-### Commit Path
+### Commit Path & Split-Range Dimming
 
-Any change to color, mode, or brightness goes through `excalibur_commit_zone()`, which assembles the complete 32-bit data word from cached zone state using `FIELD_PREP` and sends it to hardware via `excalibur_set()`. The mutex is always held across this operation.
+Every change to color, mode, or brightness goes through `excalibur_commit_zone()` under `drv->lock`, packing `mode`, hardware `alpha`, and `R/G/B` with `FIELD_PREP` and sending the word via `excalibur_set()` (`wmidev_block_set()`):
 
-```
-user writes sysfs attr
-    → validate input
-    → mutex_lock
-    → update zone cache
-    → excalibur_commit_zone()
-        → FIELD_PREP(mode | alpha | R | G | B)
-        → excalibur_set()
-            → wmidev_block_set()
-    → mutex_unlock
-```
+- `brightness == 0` or `mode == off`: `alpha = 0`, RGB = `(0, 0, 0)`.
+- `mode == random` or `rainbow`: `alpha = 1` for `1..127`, `alpha = 2` for `128..255` (firmware ignores RGB).
+- All other modes (split-range hybrid dimming):
+  - `1..127` → `alpha = 1`, RGB scaled across `1..255` via `led_mc_calc_color_components()`.
+  - `128..255` → `alpha = 2`, RGB scaled across `128..255`.
+
+Because firmware propagates brightness across all three keyboard zones whenever any one is written, `excalibur_kbd_brightness_set()` updates the cached brightness on `left`, `middle`, and `right` and commits each individually so per-zone colors and modes are preserved. Corner LEDs commit independently.
 
 ### WMI Transport
 
-`excalibur_set()` writes a command to the WMI block. `excalibur_query()` writes a read command then calls `wmidev_block_query()` to retrieve the result. Both operate on `struct excalibur_wmi_args`:
+`excalibur_set()` writes a command to the WMI block; `excalibur_query()` writes a read command and fetches the buffer via `wmidev_block_query()`.
 
 ```c
 struct excalibur_wmi_args {
     u16 a0;   /* direction: 0xfa00 READ, 0xfb00 WRITE */
-    u16 a1;   /* command:   0x0100 SET_LED, 0x0200 GET_HARDWAREINFO, 0x0300 POWERPLAN */
+    u16 a1;   /* 0x0100 SET_LED, 0x0200 GET_HARDWAREINFO, 0x0201 GET_BIOSINFO, 0x0300 POWERPLAN */
     u32 a2;   /* zone_id (for LED) or plan value (for POWERPLAN) */
-    u32 a3;   /* data word (for LED SET) */
+    u32 a3;   /* data word (for SET_LED) */
     u32 a4;   /* CPU fan speed (in query response) */
     u32 a5;   /* GPU fan speed (in query response) */
     u32 a6, rev0, rev1;
@@ -216,8 +233,6 @@ struct excalibur_wmi_args {
 
 ### LED Data Word Layout
 
-The 32-bit data word passed to `excalibur_set()` for `EXCALIBUR_SET_LED` encodes all LED attributes in four consecutive fields:
-
 ```
  31      28 27      24 23    16 15     8 7      0
  ┌─────────┬──────────┬────────┬────────┬────────┐
@@ -227,52 +242,39 @@ The 32-bit data word passed to `excalibur_set()` for `EXCALIBUR_SET_LED` encodes
    nibble    nibble     byte     byte     byte
 ```
 
-Defined in the driver using `GENMASK`:
+`alpha` is the hardware brightness nibble (`0x0` = off, `0x1` = low, `0x2` = high), derived from the `0–255` sysfs `brightness` value.
 
-```c
-#define EXCALIBUR_LED_MODE      GENMASK(31, 28)
-#define EXCALIBUR_LED_ALPHA     GENMASK(27, 24)
-#define EXCALIBUR_LED_RED       GENMASK(23, 16)
-#define EXCALIBUR_LED_GREEN     GENMASK(15, 8)
-#define EXCALIBUR_LED_BLUE      GENMASK(7, 0)
-```
-
-Example: red, full brightness, static mode:
-
-```
-mode=0x1, alpha=0x2, R=0xFF, G=0x00, B=0x00
-→ data word = 0x12FF0000
-```
+Example — red, full brightness, static mode: `mode=0x1, alpha=0x2, R=0xFF, G=0x00, B=0x00` → `0x12FF0000`.
 
 ### Zone IDs
 
+Firmware labels the left and right keyboard zones in reverse relative to the physical layout; the driver maps them to the correct physical names:
+
 | ID | Zone |
 |---|---|
-| `0x03` | Left keyboard zone |
-| `0x04` | Middle keyboard zone |
-| `0x05` | Right keyboard zone |
-| `0x06` | All keyboard zones broadcast (firmware-side, sets all three at once) |
-| `0x07` | Corner LEDs |
-
-Zone `0x06` is used internally by the driver when a brightness change is issued on any keyboard zone, since the firmware propagates brightness to all three keyboard zones regardless of which one is written. The driver uses this to keep the cache consistent.
+| `0x05` | Left keyboard zone (`excalibur::kbd_backlight-left`) |
+| `0x04` | Middle keyboard zone (`excalibur::kbd_backlight-middle`) |
+| `0x03` | Right keyboard zone (`excalibur::kbd_backlight-right`) |
+| `0x06` | All keyboard zones broadcast (firmware-side; unused by the commit path) |
+| `0x07` | Corner LEDs (`excalibur::kbd_backlight-corners`) |
 
 ### Animation Mode Nibble Values
 
-Confirmed by hardware brute-force on G870 (BIOS CQ141). The mode occupies bits [31:28] of the data word.
+Confirmed by hardware brute-force on G870 (BIOS CQ141):
 
 | Nibble | Name | Behavior |
 |---|---|---|
-| `0x0` | `off` | LEDs off entirely |
-| `0x1` | `static` | Solid color, no animation |
+| `0x0` | `off` | LEDs off |
+| `0x1` | `static` | Solid color |
 | `0x2` | `blink` | On/off flashing |
-| `0x3` | `fade` | Smooth breathing — fades out then back in |
-| `0x4` | `heartbeat` | Double-pulse pattern |
-| `0x5` | `wave` | Color sweeps left to right across zones (discrete steps, not smooth) |
-| `0x6` | `random` | Each zone assigned a random color every ~1 second |
+| `0x3` | `fade` | Smooth breathing |
+| `0x4` | `heartbeat` | Double-pulse |
+| `0x5` | `wave` | Left-to-right color sweep (discrete steps) |
+| `0x6` | `random` | Random color per zone every ~1 second |
 | `0x7` | `rainbow` | Smooth rainbow cycle across all zones |
 | `0x8–0xf` | — | Overflow; hardware falls back to rainbow |
 
-> **Note:** Mode `0x7` (rainbow) was discovered by hardware brute-force on the G870 and is not documented in any upstream patch or public firmware reference. All prior documentation of this WMI protocol stopped at mode `0x6`.
+> **Note:** Mode `0x7` (rainbow) was discovered on the G870 and extends earlier references that stopped at `0x6`.
 
 ### Power Plan Values
 
@@ -280,40 +282,41 @@ Sent as `a2` in an `EXCALIBUR_POWERPLAN` (`0x0300`) write command.
 
 **Legacy models (10th-gen Intel and older, `has_new_power_plans = false`):**
 
-| Value | Plan | `platform_profile` |
-|---|---|---|
-| `1` | High Power | `performance` |
-| `2` | Gaming | `balanced-performance` |
-| `3` | Text Mode | `balanced` |
-| `4` | Low Power | `low-power` |
+| Value | EC Plan | `platform_profile` | Control Panel |
+|---|---|---|---|
+| `1` | High Power | `performance` | Performance |
+| `2` | Gaming | `balanced-performance` | Gaming |
+| `3` | Text Mode | `balanced` | Balanced |
+| `4` | Low Power | `low-power` | Power Saver |
 
 **Newer models (11th-gen Intel and newer / BIOS >= 262, `has_new_power_plans = true`):**
 
-| Value | Plan | `platform_profile` |
-|---|---|---|
-| `0` | High Performance | `performance` |
-| `1` | Gaming | `balanced` |
-| `2` | Office (Power Saving) | `low-power` |
+| Value | EC Plan | `platform_profile` | Control Panel |
+|---|---|---|---|
+| `0` | High Performance | `performance` | Performance |
+| `1` | Gaming | `balanced` | Balanced |
+| `2` | Office | `low-power` | Power Saver |
 
 ### Fan Speed Encoding
 
 Fan speeds are returned in `a4` (CPU) and `a5` (GPU) of a `GET_HARDWAREINFO` query response, in RPM.
 
-On older models (`has_raw_fanspeed = false`), the 16-bit value is returned in big-endian byte order and must be swapped:
-
 ```c
-val = (val << 8) | (raw >> 8);
-```
+static u16 excalibur_decode_fanspeed(struct excalibur_wmi_data *drv, u32 raw)
+{
+    u16 val = (u16)raw;
 
-On newer models (`has_raw_fanspeed = true`), the value is used directly.
+    if (!drv->has_raw_fanspeed)
+        val = swab16(val);  /* big-endian → little-endian on older models */
+    return val;
+}
+```
 
 ---
 
 ## Sysfs Interface
 
 ### LED Devices
-
-Four LED class devices are registered, one per zone:
 
 ```
 /sys/class/leds/excalibur::kbd_backlight-left/
@@ -322,14 +325,14 @@ Four LED class devices are registered, one per zone:
 /sys/class/leds/excalibur::kbd_backlight-corners/
 ```
 
-Each exposes the following attributes:
-
 | Attribute | Access | Description |
 |---|---|---|
-| `brightness` | RW | Brightness level: `0`, `1`, or `2` |
-| `max_brightness` | RO | Always `2` |
-| `color` | WO | 6-digit hex RGB: `RRGGBB` |
-| `mode` | RW | Animation mode name (see table above) |
+| `brightness` | RW | Brightness level: `0–255` |
+| `max_brightness` | RO | Always `255` |
+| `multi_index` | RO | Sub-LED order: `red green blue` |
+| `multi_intensity` | RW | RGB values as three space-separated integers `0–255` (e.g. `255 0 128`) |
+| `color` | WO | 6-digit hex RGB: `RRGGBB` (no `#`) |
+| `mode` | RW | Animation mode name (`off` … `rainbow`) |
 | `available_modes` | RO | Space-separated list of valid mode names |
 | `raw` | WO | Debug: send raw 32-bit hex data word directly to hardware |
 
@@ -343,26 +346,30 @@ Registered as `excalibur_wmi` under `/sys/class/hwmon/hwmon*/`:
 | `fan1_label` | RO | `cpu_fan` |
 | `fan2_input` | RO | GPU fan speed in RPM |
 | `fan2_label` | RO | `gpu_fan` |
-| `pwm1` | RW | Power plan (1–4, see table above) |
+| `pwm1` | RW | Raw EC power plan (`0–2` on 11th-gen+, `1–4` on legacy); triggers `platform_profile_notify()` |
+
+### Platform Profile
+
+Exposed as `excalibur-wmi` via the standard ACPI `platform_profile` interface (`/sys/firmware/acpi/platform_profile` and `/sys/firmware/acpi/platform_profile_choices`, plus `/sys/class/platform-profile/platform-profile-*/` on kernel 6.14+).
 
 ---
 
 ## Keyboard Lighting
 
-### Color
-
-Write a 6-digit hex RGB value. No `#` prefix.
+### Color (`color` or `multi_intensity`)
 
 ```bash
+# Custom hex attribute (no # prefix)
 echo FF0000 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # red
 echo 00FF00 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # green
 echo 0000FF | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # blue
 echo FFFFFF | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # white
-echo 000000 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # black (off)
-echo FF8000 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # orange
-echo FF00FF | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # magenta
 echo 00FFFF | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # cyan
-echo 800080 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # purple
+echo FF00FF | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/color   # magenta
+
+# Standard multicolor LED attribute (used by KDE Kameleon, etc.)
+echo "255 0 128" | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/multi_intensity
+cat /sys/class/leds/excalibur::kbd_backlight-left/multi_intensity
 ```
 
 Color has no effect in `rainbow` or `random` mode since the firmware overrides it.
@@ -370,52 +377,48 @@ Color has no effect in `rainbow` or `random` mode since the firmware overrides i
 ### Brightness
 
 ```bash
-echo 0 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/brightness  # off
-echo 1 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/brightness  # medium
-echo 2 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/brightness  # full
+echo 0   | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/brightness  # off
+echo 127 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/brightness  # medium (alpha=1 max)
+echo 255 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/brightness  # full   (alpha=2 max)
 ```
 
-Writing brightness to any keyboard zone (`left`, `middle`, `right`) propagates to all three via zone ID `0x06`. The corners zone has fully independent brightness.
+Writing brightness to any keyboard zone (`left`, `middle`, `right`) updates all three zones while preserving their individual colors and modes. Corner LED brightness is independent.
 
 ### Mode
 
 ```bash
-echo off       | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/mode
 echo static    | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/mode
-echo blink     | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/mode
 echo fade      | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/mode
-echo heartbeat | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/mode
-echo wave      | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/mode
-echo random    | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/mode
 echo rainbow   | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/mode
 
-# Read current mode
+# Read current mode / list all valid modes
 cat /sys/class/leds/excalibur::kbd_backlight-left/mode
-
-# List all valid modes
 cat /sys/class/leds/excalibur::kbd_backlight-left/available_modes
 ```
 
+Valid modes: `off`, `static`, `blink`, `fade`, `heartbeat`, `wave`, `random`, `rainbow`.
+
 ### Raw Debug Attribute
 
-Sends an arbitrary 32-bit data word directly to the hardware zone register, bypassing all validation and field parsing. Useful when testing new models or probing unknown mode values.
+Sends an arbitrary 32-bit data word directly to the hardware zone register, bypassing validation and field parsing.
 
 ```bash
-# Format: 8 hex digits = {mode nibble}{brightness nibble}{RR}{GG}{BB}
-# Example: mode=0x7 (rainbow), brightness=0x2 (full), color=white
+# Format: 8 hex digits = {mode nibble}{alpha nibble}{RR}{GG}{BB}
+# Example: mode=0x7 (rainbow), alpha=0x2 (high), color=white
 echo 72FFFFFF | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/raw
 
-# Brute-force all mode nibbles
+# Probe all mode nibbles
 for mode in 0 1 2 3 4 5 6 7 8 9 a b c d e f; do
-    echo ${mode}2FF0000 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/raw > /dev/null
+    echo "${mode}2FF0000" | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/raw > /dev/null
     read -p "Mode 0x$mode — what do you see? " answer
     echo "0x$mode = $answer"
 done
 ```
 
-Each `raw` write logs to `dmesg`:
+`raw_store()` logs via `dev_dbg()` (enable dynamic debug or raise the console log level to inspect):
+
 ```
-excalibur-wmi: raw: zone=0x03 data=0x72FFFFFF ret=0
+excalibur-wmi: raw: zone=0x05 data=0x72FFFFFF ret=0
 ```
 
 ---
@@ -430,30 +433,27 @@ cat /sys/class/hwmon/hwmon*/fan2_input   # GPU
 # Live monitoring
 watch -n 1 "cat /sys/class/hwmon/hwmon*/fan1_input /sys/class/hwmon/hwmon*/fan2_input"
 
-# Using lm-sensors (install with: sudo apt install lm-sensors)
+# Using lm-sensors
 sensors
 ```
 
-Fan speed cannot be set directly. The firmware ties fan curves to the active power plan.
+Fan speed cannot be set directly; firmware ties fan curves to the active power plan.
 
 ---
 
 ## Power Plans
 
-The driver exposes power profiles through the standard ACPI `platform_profile` interface (used automatically by `power-profiles-daemon`, GNOME, and KDE) as well as the legacy `hwmon` `pwm1` attribute.
-
 ### Via `power-profiles-daemon` / `platform_profile` (Recommended)
 
+Works automatically across both legacy and newer models, and integrates with GNOME and KDE power sliders:
+
 ```bash
-# List available profiles
 cat /sys/firmware/acpi/platform_profile_choices
 powerprofilesctl list
 
-# Read current profile
 cat /sys/firmware/acpi/platform_profile
 powerprofilesctl get
 
-# Switch profile
 powerprofilesctl set performance
 powerprofilesctl set balanced
 powerprofilesctl set power-saver
@@ -462,15 +462,14 @@ powerprofilesctl set power-saver
 ### Via `hwmon` `pwm1`
 
 ```bash
-# Read current raw EC plan
 cat /sys/class/hwmon/hwmon*/pwm1
 
-# Set plan (11th-gen and newer: G770 CP221, G870, G911, ...)
+# 11th-gen and newer (G770 CP221, G870, G911, ...)
 echo 0 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # High Performance
 echo 1 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # Gaming
 echo 2 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # Office
 
-# Set plan (10th-gen and older: G650, G670, G750, G900 CP131)
+# 10th-gen and older (G650, G670, G750, G900 CP131)
 echo 1 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # High Power
 echo 2 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # Gaming
 echo 3 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # Text Mode
@@ -481,41 +480,48 @@ echo 4 | sudo tee /sys/class/hwmon/hwmon*/pwm1   # Low Power
 
 ## Profile Scripts
 
-Save these as executable scripts and call them as needed.
+These examples use `powerprofilesctl` (generation-agnostic) and the current `0–255` brightness scale.
 
-**Gaming** — High Power, red static:
+**Gaming** — performance profile, red static at full brightness:
+
 ```bash
 #!/bin/bash
-echo 1 | tee /sys/class/hwmon/hwmon*/pwm1
+powerprofilesctl set performance
 for zone in left middle right corners; do
     echo FF0000 | tee /sys/class/leds/excalibur::kbd_backlight-$zone/color
     echo static | tee /sys/class/leds/excalibur::kbd_backlight-$zone/mode
 done
-echo 2 | tee /sys/class/leds/excalibur::kbd_backlight-left/brightness
+echo 255 | tee /sys/class/leds/excalibur::kbd_backlight-left/brightness
+echo 255 | tee /sys/class/leds/excalibur::kbd_backlight-corners/brightness
 ```
 
-**Battery** — Low Power, dim blue fade:
+**Battery** — power-saver profile, dim blue fade:
+
 ```bash
 #!/bin/bash
-echo 4 | tee /sys/class/hwmon/hwmon*/pwm1
+powerprofilesctl set power-saver
 for zone in left middle right corners; do
     echo 0000FF | tee /sys/class/leds/excalibur::kbd_backlight-$zone/color
     echo fade   | tee /sys/class/leds/excalibur::kbd_backlight-$zone/mode
 done
-echo 1 | tee /sys/class/leds/excalibur::kbd_backlight-left/brightness
+echo 127 | tee /sys/class/leds/excalibur::kbd_backlight-left/brightness
+echo 127 | tee /sys/class/leds/excalibur::kbd_backlight-corners/brightness
 ```
 
-**Rainbow** — Gaming, full rainbow:
+**Rainbow** — balanced profile, full rainbow:
+
 ```bash
 #!/bin/bash
-echo 2 | tee /sys/class/hwmon/hwmon*/pwm1
+powerprofilesctl set balanced
 for zone in left middle right corners; do
     echo rainbow | tee /sys/class/leds/excalibur::kbd_backlight-$zone/mode
 done
-echo 2 | tee /sys/class/leds/excalibur::kbd_backlight-left/brightness
+echo 255 | tee /sys/class/leds/excalibur::kbd_backlight-left/brightness
+echo 255 | tee /sys/class/leds/excalibur::kbd_backlight-corners/brightness
 ```
 
 **RGB Split** — three-zone red/green/blue:
+
 ```bash
 #!/bin/bash
 echo FF0000 | tee /sys/class/leds/excalibur::kbd_backlight-left/color
@@ -524,13 +530,14 @@ echo 0000FF | tee /sys/class/leds/excalibur::kbd_backlight-right/color
 for zone in left middle right; do
     echo static | tee /sys/class/leds/excalibur::kbd_backlight-$zone/mode
 done
-echo 2 | tee /sys/class/leds/excalibur::kbd_backlight-left/brightness
+echo 255 | tee /sys/class/leds/excalibur::kbd_backlight-left/brightness
 ```
 
-**Off** — LEDs off, Low Power:
+**Off** — LEDs off, power-saver profile:
+
 ```bash
 #!/bin/bash
-echo 4 | tee /sys/class/hwmon/hwmon*/pwm1
+powerprofilesctl set power-saver
 for zone in left middle right corners; do
     echo off | tee /sys/class/leds/excalibur::kbd_backlight-$zone/mode
 done
@@ -540,7 +547,7 @@ done
 
 ## Persistent Boot Configuration
 
-Create a profile script and a systemd oneshot service to apply it at boot.
+Create a profile script and a systemd oneshot service to apply it at boot:
 
 ```bash
 sudo nano /usr/local/bin/excalibur-profile.sh
@@ -568,172 +575,126 @@ sudo systemctl enable --now excalibur.service
 
 ## Control Panel
 
-A Textual-based TUI control center is provided in `control-panel.py` for interactive management of lighting, power plans, and fan monitoring.
+A native GTK4 + Libadwaita app (`control-panel.py`) with application ID `io.github.thekayrasari.Excalibur`.
 
-**Requirements:**
-
-```bash
-pip install textual
-```
-
-**Running the control panel:**
+**Requirements (system packages):**
 
 ```bash
-sudo python3 control-panel.py
+# Arch / CachyOS / Manjaro
+sudo pacman -S python-gobject gtk4 libadwaita
+
+# Fedora
+sudo dnf install python3-gobject gtk4 libadwaita
+
+# Debian / Ubuntu
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+
+# openSUSE
+sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1
 ```
 
-(Sudo is required for LED and power plan changes; fan reading is read-only and works without elevation.)
+**Running:**
+
+```bash
+python3 control-panel.py
+```
+
+Or launch `excalibur-panel` (or **Excalibur Control Center** from your app launcher) after running `install.sh`. Run it as your normal user — the installer adds udev rules granting `wheel`/`sudo` group write access. Never run the GTK app with `sudo`.
+
+The custom app icon lives at `icons/hicolor/scalable/apps/io.github.thekayrasari.Excalibur.svg` and is loaded automatically both when running from the repo and after installation to `/usr/share/icons/hicolor/scalable/apps/`.
 
 **Features:**
 
-### Dashboard Tab
-
-- **Fan Speed Display:** Real-time monitoring of CPU and GPU fan speeds with color-coded RPM indicators:
-  - **Green** (< 2000 RPM): Normal operation
-  - **Yellow** (2000–3999 RPM): Elevated fan activity
-  - **Red** (≥ 4000 RPM): High cooling demand
-  - **Stopped** (0 RPM): Fan not spinning
-
-- **Power Plan Quick Select:** One-click access to all four power plans (High Power, Gaming, Text Mode, Low Power) with visual feedback of the active plan.
-
-### Lighting Tab
-
-- **Zone Selection:** Target specific keyboard regions:
-  - `left`, `middle`, `right` — individual keyboard zones
-  - `corners` — corner RGB LEDs (fully independent)
-  - `all` — all zones at once
-
-- **Animation Modes:** Choose from `off`, `static`, `blink`, `fade`, `heartbeat`, `wave`, `random`, `rainbow`.
-
-- **Color Presets:** 11 preconfigured colors (White, Red, Orange, Yellow, Green, Cyan, Blue, Magenta, Purple, Pink, Off) with real-time color preview widget showing selected hex value.
-
-- **Brightness Levels:** Three-level brightness control (Off, Medium, Full).
-
-- **Hardware Constraint Handling:** The control panel automatically handles a firmware limitation where writing brightness to a single keyboard zone (left/middle/right) would overwrite adjacent keyboard zones' colors. Brightness writes are skipped for single-zone operations and are only applied when using the "all" zones target. For per-zone brightness control, users should always apply lighting to all keyboard zones together.
-
-### Power Tab
-
-- **Power Plan Management:** Detailed descriptions of each power plan:
-  - `High Power` — Maximum performance, maximum fan speed
-  - `Gaming` — Balanced performance and thermals
-  - `Text Mode` — Reduced performance, quiet operation
-  - `Low Power` — Maximum battery life, minimal fan activity
-
-### About Tab
-
-- **System Information:** Displays driver load status, hwmon device path, and LED base directory for diagnostic purposes.
-- **Source and License:** Quick reference to repository and GPL-2.0-or-later license.
+- **Power Profile:** Segmented toggle matching `platform_profile` names — **Performance**, **Balanced**, and **Power Saver** on 11th-gen+ models (plus **Gaming** on legacy 4-plan models).
+- **Fans:** Live 1 s CPU and GPU RPM readouts with color-coded thresholds (stopped, `< 2000`, `2000–3999`, `≥ 4000`).
+- **Keyboard Lighting:** Zone selector (`All Zones`, `Left`, `Middle`, `Right`, `Corners`), animation mode dropdown (populated from `available_modes`), native `Gtk.ColorDialogButton` with hex readout and 11 quick swatches, brightness slider (uses `max_brightness`: `0–255`), and a single `Apply` button. Falls back to `multi_intensity` if `color`/`mode` attributes are absent on an older loaded module.
+- **Status Banner:** Warns when the driver isn't loaded, sysfs nodes are read-only, or custom attributes are missing while keeping read-only monitoring active.
 
 **Keyboard Shortcuts:**
 
-| Key | Action |
+| Shortcut | Action |
 |---|---|
-| `1` | Switch to Dashboard tab |
-| `2` | Switch to Lighting tab |
-| `3` | Switch to Power tab |
-| `r` | Refresh fan readings and power plan status |
-| `q` | Quit the application |
+| `Ctrl+R` / `F5` | Refresh driver status, fans, and power profile |
+| `Ctrl+Q` | Quit |
 
-**Sysfs Integration:**
+**Sysfs Nodes Used:**
 
-The control panel interfaces with the driver via sysfs:
-
-- **LED Control:** Reads/writes `/sys/class/leds/excalibur::kbd_backlight-{zone}/{color,mode,brightness}`
-- **Fan Monitoring:** Reads `/sys/class/hwmon/hwmon*/fan{1,2}_input` for CPU/GPU RPM
-- **Power Plans:** Reads/writes `/sys/class/hwmon/hwmon*/pwm1` (1 = High Power, 2 = Gaming, 3 = Text Mode, 4 = Low Power)
-
-**Permission Handling:**
-
-If the control panel is run without sudo, a warning bar appears at the top indicating which operations require elevation. Read-only operations (fan speed display) function normally; writes to LED and power plan attributes fail gracefully with permission error messages.
-
-**Building from Source:**
-
-The control panel is a standalone Python script with no compilation step. Simply ensure Textual is installed and run directly.
+- `/sys/class/leds/excalibur::kbd_backlight-{zone}/{color,multi_intensity,mode,brightness,available_modes,max_brightness}`
+- `/sys/class/hwmon/hwmon*/{fan1_input,fan2_input,pwm1}`
+- `/sys/class/platform-profile/platform-profile-*/{name,choices}` and `/sys/firmware/acpi/platform_profile_choices`
 
 ---
 
 ## Debugging
 
 ```bash
-# Check module is loaded
+# Check module is loaded and inspect logs
 lsmod | grep excalibur
-
-# Check kernel messages from driver
 sudo dmesg | grep excalibur
-
-# Verify WMI GUID is present
-ls /sys/bus/wmi/devices/ | grep 644C5791
-
-# List all sysfs nodes the driver created
-find /sys/class/leds/excalibur* -maxdepth 1 2>/dev/null
-find /sys/class/hwmon/hwmon* -maxdepth 1 -name "fan*" -o -name "pwm*" 2>/dev/null
-
-# Watch kernel messages live while testing
 sudo dmesg -w | grep excalibur
+
+# Verify WMI GUID and created sysfs nodes
+ls /sys/bus/wmi/devices/ | grep 644C5791
+find /sys/class/leds/excalibur* -maxdepth 1 2>/dev/null
+find /sys/class/hwmon/hwmon* -maxdepth 1 \( -name "fan*" -o -name "pwm*" \) 2>/dev/null
 
 # Live status dashboard
 watch -n 1 '
+hwmon=$(grep -l "^excalibur_wmi$" /sys/class/hwmon/hwmon*/name 2>/dev/null | head -n1 | xargs -r dirname)
 echo "=== Excalibur Status ==="
-printf "Power Plan : "; cat /sys/class/hwmon/hwmon*/pwm1 \
-    | sed "s/1/High Power/;s/2/Gaming/;s/3/Text Mode/;s/4/Low Power/"
-printf "CPU Fan    : "; cat /sys/class/hwmon/hwmon*/fan1_input; echo " RPM"
-printf "GPU Fan    : "; cat /sys/class/hwmon/hwmon*/fan2_input; echo " RPM"
+printf "Profile    : "; cat /sys/firmware/acpi/platform_profile 2>/dev/null || echo "n/a"
+if [ -n "$hwmon" ]; then
+    printf "Raw pwm1   : "; cat "$hwmon/pwm1"
+    printf "CPU Fan    : %s RPM\n" "$(cat "$hwmon/fan1_input")"
+    printf "GPU Fan    : %s RPM\n" "$(cat "$hwmon/fan2_input")"
+fi
 echo ""
 echo "=== Keyboard Zones ==="
 for zone in left middle right corners; do
-    printf "%s: mode="; cat /sys/class/leds/excalibur::kbd_backlight-$zone/mode | tr -d "\n"
-    printf " brightness="; cat /sys/class/leds/excalibur::kbd_backlight-$zone/brightness
+    printf "%-8s mode=%-10s brightness=%s\n" "$zone" \
+        "$(cat /sys/class/leds/excalibur::kbd_backlight-$zone/mode)" \
+        "$(cat /sys/class/leds/excalibur::kbd_backlight-$zone/brightness)"
 done
 '
 ```
 
-**Module loads but no LED sysfs nodes appear:**
-The WMI GUID was found but `probe` returned an error. Check `dmesg` for the specific error code.
-
-**"Unrecognised model" warning in dmesg:**
-Your model is not in the DMI table. The driver functions normally but `has_raw_fanspeed` defaults to `true`. If your fan speeds look wrong, see [Adding New Models](#adding-new-models).
-
-**Build fails on `devm_mutex_init`:**
-Your kernel is older than 6.4. Replace with `mutex_init(&drv->lock)` and add a `remove` callback that calls `mutex_destroy(&drv->lock)`.
-
-**Build fails on `wmidev_block_set`:**
-Your kernel uses the older `wmi_set_block` name. Replace `wmidev_block_set(drv->wdev, 0, &input)` with `wmi_set_block(EXCALIBUR_WMI_GUID, 0, &input)`.
+- **Module loads but no LED sysfs nodes appear:** The WMI GUID matched, but `probe` failed. Check `dmesg` for the error code.
+- **"Unrecognised model" warning in `dmesg`:** Your model is not in `excalibur_dmi_list[]`. `has_raw_fanspeed` defaults to `true`, and `has_new_power_plans` is probed from `EXCALIBUR_GET_BIOSINFO` (`>= 262`, else `true`). See [Adding New Models](#adding-new-models).
+- **Build fails on `devm_mutex_init`:** Kernel is older than 6.4; replace with `mutex_init(&drv->lock)` and add a `remove` callback calling `mutex_destroy(&drv->lock)`.
+- **Build fails on `wmidev_block_set`:** Kernel uses the older `wmi_set_block` API; replace `wmidev_block_set(drv->wdev, 0, &input)` with `wmi_set_block(EXCALIBUR_WMI_GUID, 0, &input)`.
 
 ---
 
 ## Adding New Models
 
-1. Get your DMI information:
+1. Read your DMI strings:
+
 ```bash
+sudo dmidecode -s system-manufacturer
 sudo dmidecode -s system-product-name
-sudo dmidecode -s system-version
 sudo dmidecode -s bios-version
 ```
 
 2. Add an entry to `excalibur_dmi_list[]` in `excalibur.c`:
+
 ```c
 {
     .callback    = dmi_matched,
     .ident       = "EXCALIBUR GXXX",
     .matches     = {
-        DMI_MATCH(DMI_SYS_VENDOR,   "EXCALIBUR BILGISAYAR SISTEMLERI"),
+        DMI_MATCH(DMI_SYS_VENDOR,   "CASPER BILGISAYAR SISTEMLERI"),
         DMI_MATCH(DMI_PRODUCT_NAME, "EXCALIBUR GXXX"),
         DMI_MATCH(DMI_BIOS_VERSION, "XXXXX"),   /* omit if not needed */
     },
-    .driver_data = (void *)true,   /* true = raw fanspeed, false = byte-swap */
+    .driver_data = (void *)&excalibur_quirk_new_gen, /* or &excalibur_quirk_old_gen */
 },
 ```
 
-Set `driver_data` to `(void *)false` if your model has an Intel 10th gen CPU or older (needs byte-swap). Set to `(void *)true` for 11th gen and newer.
+- Use `&excalibur_quirk_old_gen` for 10th-gen Intel and older (`has_raw_fanspeed = false`, `has_new_power_plans = false`).
+- Use `&excalibur_quirk_new_gen` for 11th-gen Intel and newer (`has_raw_fanspeed = true`, `has_new_power_plans = true`).
+- If a model mixes those two flags, define a dedicated `static const struct excalibur_quirk`.
 
-3. If your model's mode nibble values differ from the table above, use the `raw` attribute to brute-force them:
-```bash
-for mode in 0 1 2 3 4 5 6 7 8 9 a b c d e f; do
-    echo ${mode}2FF0000 | sudo tee /sys/class/leds/excalibur::kbd_backlight-left/raw > /dev/null
-    read -p "Mode 0x$mode — what do you see? " answer
-    echo "0x$mode = $answer"
-done
-```
+3. If your model's animation mode nibbles differ, probe them using the `raw` attribute (see [Raw Debug Attribute](#raw-debug-attribute)).
 
 4. Rebuild, test, and open a pull request with your findings.
 
@@ -741,16 +702,15 @@ done
 
 ## Known Limitations
 
-- **No LED state read-back from firmware.** The firmware does not support reading current LED state. If lighting is changed via a hardware hotkey without the driver knowing, the driver's cache becomes stale. The correct state will be restored the next time any sysfs attribute is written.
-- **No per-key RGB.** The hardware exposes three keyboard zones and one corner zone. Per-key control is not supported by the WMI interface.
-- **No direct fan speed control.** Fan curves are fully managed by the firmware and tied to the active power plan. Only power plan selection is exposed.
-- **No brightness read-back.** Like LED state, brightness cannot be read from firmware. The driver returns cached values.
-- **Mode nibble values may vary by model.** The values in this driver were confirmed on the G870. Earlier models may use different nibble mappings. Use the `raw` attribute to verify on untested hardware.
+- **No LED state or brightness read-back:** Firmware does not report current LED state. Changes made via hardware hotkeys make the driver cache stale until the next sysfs write.
+- **No per-key RGB:** Hardware exposes three keyboard zones and one corner zone.
+- **No direct fan speed control:** Fan curves are firmware-managed and tied to the active power plan.
+- **Mode nibble values may vary by model:** Confirmed on the G870 (BIOS CQ141); use `raw` to verify on untested hardware.
 
 ---
 
 ## Credits and License
 
-This driver is based on the [`casper-wmi` patch](https://lore.kernel.org/all/20240806205001.191551-1-mustafa.eskieksi@gmail.com/) by Mustafa Ekşi.
+Based on the [`casper-wmi` patch](https://lore.kernel.org/all/20240806205001.191551-1-mustafa.eskieksi@gmail.com/) by Mustafa Ekşi.
 
-This project is licensed under GPL-2.0-or-later. See [LICENSE](LICENSE).
+Licensed under GPL-2.0-or-later. See [LICENSE](LICENSE).

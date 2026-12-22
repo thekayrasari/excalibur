@@ -1,114 +1,144 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
-excalibur_tui.py — Textual TUI control center for the excalibur-wmi kernel driver.
+control-panel.py — GTK4 + Libadwaita control app for the excalibur-wmi kernel driver.
 
-Requires:
-    pip install textual
+Requires system packages (no pip/venv needed):
+    Fedora:         sudo dnf install python3-gobject gtk4 libadwaita
+    Arch/CachyOS:   sudo pacman -S python-gobject gtk4 libadwaita
+    Debian/Ubuntu:  sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+    openSUSE:       sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1
 
-Run:
-    sudo python3 excalibur_tui.py
-    (sudo required for sysfs writes; reads work without it)
+Run as your normal user (udev rules grant group write access to sysfs):
+    python3 control-panel.py
 """
 
 from __future__ import annotations
 
-import asyncio
 import glob
 import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import ClassVar
 
-from textual import on, work
-from textual.app import App, ComposeResult
-from textual.message import Message
-from textual.binding import Binding
-from textual.color import Color
-from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
-from textual.css.query import NoMatches
-from textual.reactive import reactive
-from textual.timer import Timer
-from textual.widget import Widget
-from textual.widgets import (
-    Button,
-    Footer,
-    Header,
-    Label,
-    ListItem,
-    ListView,
-    OptionList,
-    RadioButton,
-    RadioSet,
-    Select,
-    Static,
-    Switch,
-    TabbedContent,
-    TabPane,
-)
-from textual.widgets.option_list import Option
+import gi
+
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Sysfs helpers
+# Constants & Sysfs helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
+APP_ID = "io.github.thekayrasari.Excalibur"
+APP_ICON = APP_ID
+APP_VERSION = "1.0"
+LOCAL_ICON_DIR = Path(__file__).resolve().parent / "icons"
 LED_BASE = "/sys/class/leds"
 HWMON_BASE = "/sys/class/hwmon"
 PLATFORM_PROFILE_BASE = "/sys/class/platform-profile"
 ZONE_NAMES = ("left", "middle", "right", "corners")
-
-LEGACY_POWER_PLANS: dict[int, tuple[str, str]] = {
-    1: ("High Power", "🔥"),
-    2: ("Gaming",     "🎮"),
-    3: ("Text Mode",  "📝"),
-    4: ("Low Power",  "🌿"),
+ZONE_LABELS = {
+    "all": "All Zones",
+    "left": "Left",
+    "middle": "Middle",
+    "right": "Right",
+    "corners": "Corners",
 }
+ZONE_OPTIONS = ("all", "left", "middle", "right", "corners")
 
-NEW_POWER_PLANS: dict[int, tuple[str, str]] = {
-    0: ("High Performance", "🔥"),
-    1: ("Gaming",           "🎮"),
-    2: ("Office",           "🌿"),
-}
+# Matched to platform_profile names in excalibur.c
+LEGACY_POWER_PLANS: tuple[tuple[int, str], ...] = (
+    (1, "Performance"),
+    (2, "Gaming"),
+    (3, "Balanced"),
+    (4, "Power Saver"),
+)
 
-COLOR_PRESETS: list[tuple[str, str]] = [
-    ("White",   "FFFFFF"),
-    ("Red",     "FF0000"),
-    ("Orange",  "FF8000"),
-    ("Yellow",  "FFFF00"),
-    ("Green",   "00FF00"),
-    ("Cyan",    "00FFFF"),
-    ("Blue",    "0000FF"),
+NEW_POWER_PLANS: tuple[tuple[int, str], ...] = (
+    (0, "Performance"),
+    (1, "Balanced"),
+    (2, "Power Saver"),
+)
+
+COLOR_PRESETS: tuple[tuple[str, str], ...] = (
+    ("White", "FFFFFF"),
+    ("Red", "FF0000"),
+    ("Orange", "FF8000"),
+    ("Yellow", "FFFF00"),
+    ("Green", "00FF00"),
+    ("Cyan", "00FFFF"),
+    ("Blue", "0000FF"),
     ("Magenta", "FF00FF"),
-    ("Purple",  "800080"),
-    ("Pink",    "FF69B4"),
-    ("Off",     "000000"),
-]
+    ("Purple", "800080"),
+    ("Pink", "FF69B4"),
+    ("Off", "000000"),
+)
+
+CUSTOM_CSS = """
+.rpm-value {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.rpm-stopped { color: alpha(currentColor, 0.45); }
+.rpm-low     { color: @success_color; }
+.rpm-mid     { color: @warning_color; }
+.rpm-high    { color: @error_color; }
+
+button.color-swatch {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    border-radius: 9999px;
+    border: 2px solid alpha(currentColor, 0.16);
+    box-shadow: none;
+    background-image: none;
+}
+button.color-swatch:hover {
+    border-color: alpha(currentColor, 0.55);
+}
+button.color-swatch.selected-swatch {
+    border: 2px solid @accent_color;
+    outline: 2px solid alpha(@accent_color, 0.35);
+    outline-offset: 1px;
+}
+.hex-label {
+    font-family: monospace;
+    font-variant-numeric: tabular-nums;
+}
+""" + "\n".join(
+    f"button.swatch-{hex_color.lower()} {{ background-color: #{hex_color}; }}"
+    for _name, hex_color in COLOR_PRESETS
+)
 
 
 def _read(path: str) -> str | None:
     try:
         return Path(path).read_text().strip()
-    except (OSError, PermissionError):
+    except OSError:
         return None
 
 
 def _write(path: str, value: str) -> tuple[bool, str]:
-    """Returns (success, error_message)."""
     try:
         Path(path).write_text(value)
         return True, ""
     except PermissionError:
-        return False, f"Permission denied: {path}\nTry running with sudo."
+        p = Path(path)
+        return False, f"Permission denied: {p.parent.name}/{p.name}"
+    except FileNotFoundError:
+        p = Path(path)
+        return False, f"Missing attribute: {p.parent.name}/{p.name}"
     except OSError as exc:
         return False, str(exc)
 
 
 def find_hwmon_path() -> str | None:
-    """Find the hwmon directory for excalibur_wmi by reading name files."""
     for name_path in glob.glob(f"{HWMON_BASE}/hwmon*/name"):
-        val = _read(name_path)
-        if val == "excalibur_wmi":
+        if _read(name_path) == "excalibur_wmi":
             return str(Path(name_path).parent)
     return None
 
@@ -117,11 +147,21 @@ def led_path(zone: str, attr: str) -> str:
     return f"{LED_BASE}/excalibur::kbd_backlight-{zone}/{attr}"
 
 
+def has_led_nodes() -> bool:
+    return bool(glob.glob(f"{LED_BASE}/excalibur::kbd_backlight-*"))
+
+
+def has_custom_led_attrs(zone: str = "left") -> bool:
+    return (
+        os.path.exists(led_path(zone, "color"))
+        and os.path.exists(led_path(zone, "mode"))
+    )
+
+
 def get_available_modes(zone: str = "left") -> list[str]:
     raw = _read(led_path(zone, "available_modes"))
     if raw:
         return raw.split()
-    # Fallback to driver-known modes
     return ["off", "static", "blink", "fade", "heartbeat", "wave", "random", "rainbow"]
 
 
@@ -134,11 +174,10 @@ def get_max_brightness(zone: str = "left") -> int:
                 return val
         except ValueError:
             pass
-    return 2
+    return 255
 
 
 def detect_new_power_plans(hwmon_path: str | None) -> bool:
-    """Detect whether the driver uses 11th-gen+ EC power plans (0..2) or legacy (1..4)."""
     for name_path in glob.glob(f"{PLATFORM_PROFILE_BASE}/platform-profile-*/name"):
         if _read(name_path) == "excalibur-wmi":
             choices = _read(str(Path(name_path).parent / "choices"))
@@ -149,848 +188,663 @@ def detect_new_power_plans(hwmon_path: str | None) -> bool:
     if acpi_choices:
         return "balanced-performance" not in acpi_choices.split()
 
-    if hwmon_path:
-        raw = _read(f"{hwmon_path}/pwm1")
-        if raw == "0":
-            return True
+    if hwmon_path and _read(f"{hwmon_path}/pwm1") == "0":
+        return True
 
     return False
 
 
+def has_write_access(hwmon_path: str | None) -> bool:
+    candidates: list[str] = []
+    if hwmon_path:
+        p = f"{hwmon_path}/pwm1"
+        if os.path.exists(p):
+            candidates.append(p)
+    for zone in ZONE_NAMES:
+        for attr in ("color", "multi_intensity", "mode", "brightness"):
+            p = led_path(zone, attr)
+            if os.path.exists(p):
+                candidates.append(p)
+    if not candidates:
+        return True
+    return all(os.access(path, os.W_OK) for path in candidates)
+
+
+def hex_to_rgba(hex_color: str) -> Gdk.RGBA:
+    rgba = Gdk.RGBA()
+    cleaned = hex_color.lstrip("#")
+    if len(cleaned) != 6 or not rgba.parse(f"#{cleaned}"):
+        rgba.parse("#FFFFFF")
+    return rgba
+
+
+def rgba_to_hex(rgba: Gdk.RGBA) -> str:
+    r = max(0, min(255, round(rgba.red * 255)))
+    g = max(0, min(255, round(rgba.green * 255)))
+    b = max(0, min(255, round(rgba.blue * 255)))
+    return f"{r:02X}{g:02X}{b:02X}"
+
+
 # ─────────────────────────────────────────────────────────────────────────────
-# Internal state
+# State
 # ─────────────────────────────────────────────────────────────────────────────
 
 @dataclass
 class ZoneState:
     color: str = "FFFFFF"
     mode: str = "static"
-    brightness: int = 2
+    brightness: int = 255
 
 
 @dataclass
 class AppState:
-    zones: dict[str, ZoneState] = field(
-        default_factory=lambda: {z: ZoneState() for z in ZONE_NAMES}
-    )
-    power_plan: int = 2
-    cpu_rpm: int = 0
-    gpu_rpm: int = 0
     hwmon_path: str | None = None
-    has_write_perm: bool = True
+    led_present: bool = False
+    has_custom_attrs: bool = False
+    new_power_plans: bool = False
+    modes: list[str] = field(default_factory=list)
+    max_brightness: int = 255
+    zones: dict[str, ZoneState] = field(default_factory=dict)
+    power_plan: int | None = None
 
+    def refresh_driver_info(self) -> None:
+        self.hwmon_path = find_hwmon_path()
+        self.led_present = has_led_nodes()
+        self.has_custom_attrs = has_custom_led_attrs()
+        self.modes = get_available_modes()
+        self.max_brightness = get_max_brightness()
+        self.new_power_plans = detect_new_power_plans(self.hwmon_path)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Custom widgets
-# ─────────────────────────────────────────────────────────────────────────────
+        if not self.zones:
+            self.zones = {
+                z: ZoneState(brightness=self.max_brightness) for z in ZONE_NAMES
+            }
 
-ASCII_LOGO = r"""
-  ███████╗██╗  ██╗ ██████╗ █████╗ ██╗     ██╗██████╗ ██╗   ██╗██████╗
-  ██╔════╝╚██╗██╔╝██╔════╝██╔══██╗██║     ██║██╔══██╗██║   ██║██╔══██╗
-  █████╗   ╚███╔╝ ██║     ███████║██║     ██║██████╔╝██║   ██║██████╔╝
-  ██╔══╝   ██╔██╗ ██║     ██╔══██║██║     ██║██╔══██╗██║   ██║██╔══██╗
-  ███████╗██╔╝ ██╗╚██████╗██║  ██║███████╗██║██████╔╝╚██████╔╝██║  ██║
-  ╚══════╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝╚══════╝╚═╝╚═════╝  ╚═════╝ ╚═╝  ╚═╝
-                          WMI Control Center
-"""
-
-
-class LogoWidget(Static):
-    """Renders the ASCII art logo."""
-
-    DEFAULT_CSS = """
-    LogoWidget {
-        color: $accent;
-        text-style: bold;
-        padding: 0 1;
-        height: auto;
-    }
-    """
-
-    def render(self) -> str:
-        return ASCII_LOGO
-
-
-class FanGauge(Static):
-    """A single fan speed display with color-coded RPM indicator."""
-
-    DEFAULT_CSS = """
-    FanGauge {
-        border: round $panel;
-        padding: 0 2;
-        height: 7;
-        width: 1fr;
-    }
-    FanGauge .fan-label { text-style: bold; color: $text-muted; }
-    FanGauge .fan-rpm   { text-style: bold; text-align: center; }
-    FanGauge .fan-bar   { color: $success; }
-    """
-
-    rpm: reactive[int] = reactive(0)
-
-    def __init__(self, label: str, **kwargs):
-        super().__init__(**kwargs)
-        self._label = label
-
-    def compose(self) -> ComposeResult:
-        yield Label(self._label, classes="fan-label")
-        yield Label("0 RPM", id="rpm-value", classes="fan-rpm")
-        yield Label("", id="fan-bar", classes="fan-bar")
-
-    def watch_rpm(self, value: int) -> None:
-        try:
-            rpm_label = self.query_one("#rpm-value", Label)
-            bar_label = self.query_one("#fan-bar", Label)
-        except NoMatches:
-            return
-
-        # Color thresholds
-        if value == 0:
-            color = "dim"
-            bar_text = "  ○ STOPPED"
-        elif value < 2000:
-            color = "green"
-            bar_text = self._make_bar(value, 6000, "█")
-        elif value < 4000:
-            color = "yellow"
-            bar_text = self._make_bar(value, 6000, "█")
-        else:
-            color = "red"
-            bar_text = self._make_bar(value, 6000, "█")
-
-        rpm_label.update(f"[{color} bold]{value:,} RPM[/{color} bold]")
-        bar_label.update(f"[{color}]{bar_text}[/{color}]")
-
-    @staticmethod
-    def _make_bar(value: int, max_val: int, char: str, width: int = 20) -> str:
-        filled = int((min(value, max_val) / max_val) * width)
-        return f"  [{char * filled}{'░' * (width - filled)}]"
-
-
-class PowerPlanPanel(Static):
-    """Displays and controls the active power plan."""
-
-    DEFAULT_CSS = """
-    PowerPlanPanel {
-        border: round $panel;
-        padding: 1 2;
-        height: auto;
-    }
-    PowerPlanPanel Label { margin-bottom: 1; }
-    PowerPlanPanel #plan-buttons { height: auto; }
-    PowerPlanPanel Button { width: 1fr; margin-right: 1; }
-    PowerPlanPanel Button.-active-plan {
-        background: $accent;
-        color: $background;
-        text-style: bold;
-    }
-    """
-
-    active_plan: reactive[int] = reactive(-1)
-
-    def __init__(self, plans: dict[int, tuple[str, str]], **kwargs):
-        super().__init__(**kwargs)
-        self._plans = plans
-
-    def compose(self) -> ComposeResult:
-        yield Label("⚡ Power Plan", id="plan-title")
-        with Horizontal(id="plan-buttons"):
-            for num, (name, icon) in self._plans.items():
-                yield Button(
-                    f"{icon} {name}",
-                    id=f"plan-{num}",
-                    variant="default",
-                )
-
-    def watch_active_plan(self, plan: int) -> None:
-        for num in self._plans:
-            try:
-                btn = self.query_one(f"#plan-{num}", Button)
-                if num == plan:
-                    btn.add_class("-active-plan")
-                else:
-                    btn.remove_class("-active-plan")
-            except NoMatches:
-                pass
-
-
-class ColorSwatch(Static):
-    """A clickable color swatch."""
-
-    DEFAULT_CSS = """
-    ColorSwatch {
-        width: 4;
-        height: 2;
-        border: tall transparent;
-        content-align: center middle;
-    }
-    ColorSwatch:hover { border: tall $accent; }
-    ColorSwatch.-selected { border: tall white; }
-    """
-
-    class Selected(Message):
-        """Posted when this swatch is clicked."""
-        def __init__(self, swatch: "ColorSwatch") -> None:
-            super().__init__()
-            self.swatch = swatch
-
-    def __init__(self, name: str, hex_color: str, **kwargs):
-        super().__init__(name[:2], **kwargs)
-        self._color_name = name
-        self._hex = hex_color
-        # Set background based on hex
-        r = int(hex_color[0:2], 16)
-        g = int(hex_color[2:4], 16)
-        b = int(hex_color[4:6], 16)
-        self.styles.background = f"rgb({r},{g},{b})"
-        # Choose text color for contrast
-        lum = 0.299 * r + 0.587 * g + 0.114 * b
-        self.styles.color = "black" if lum > 128 else "white"
-
-    def on_click(self) -> None:
-        self.post_message(self.Selected(self))
+        for z in ZONE_NAMES:
+            mode = _read(led_path(z, "mode"))
+            if mode and mode in self.modes:
+                self.zones[z].mode = mode
+            raw_b = _read(led_path(z, "brightness"))
+            if raw_b:
+                try:
+                    self.zones[z].brightness = max(0, min(self.max_brightness, int(raw_b)))
+                except ValueError:
+                    pass
+            raw_rgb = _read(led_path(z, "multi_intensity"))
+            if raw_rgb:
+                parts = raw_rgb.split()
+                if len(parts) == 3:
+                    try:
+                        r, g, b = (max(0, min(255, int(v))) for v in parts)
+                        self.zones[z].color = f"{r:02X}{g:02X}{b:02X}"
+                    except ValueError:
+                        pass
 
     @property
-    def hex_color(self) -> str:
-        return self._hex
+    def driver_loaded(self) -> bool:
+        return bool(self.hwmon_path or self.led_present)
 
     @property
-    def color_name(self) -> str:
-        return self._color_name
-
-
-class LightingPanel(Static):
-    """Full keyboard lighting control panel."""
-
-    DEFAULT_CSS = """
-    LightingPanel {
-        border: round $panel;
-        padding: 1 2;
-        height: auto;
-    }
-    LightingPanel .section-title {
-        text-style: bold;
-        color: $accent;
-        margin-top: 1;
-        margin-bottom: 0;
-    }
-    LightingPanel #zone-select, LightingPanel #mode-select {
-        width: 100%;
-        margin-bottom: 1;
-    }
-    LightingPanel #color-swatches {
-        height: 4;
-        margin-bottom: 1;
-    }
-    LightingPanel #brightness-row {
-        height: 3;
-        margin-bottom: 1;
-    }
-    LightingPanel Button.bright-btn {
-        width: 1fr;
-        margin-right: 1;
-    }
-    LightingPanel Button.bright-btn.-active-bright {
-        background: $accent;
-        color: $background;
-        text-style: bold;
-    }
-    LightingPanel #apply-btn {
-        width: 100%;
-        margin-top: 1;
-    }
-    LightingPanel #selected-color-preview {
-        width: 100%;
-        height: 3;
-        content-align: center middle;
-        border: round $panel;
-        margin-bottom: 1;
-    }
-    LightingPanel #status-msg {
-        color: $success;
-        height: 1;
-        margin-top: 1;
-    }
-    """
-
-    selected_zone: reactive[str] = reactive("left")
-    selected_color: reactive[str] = reactive("FFFFFF")
-    selected_mode: reactive[str] = reactive("static")
-    selected_brightness: reactive[int] = reactive(2)
-
-    def __init__(self, state: AppState, modes: list[str], max_brightness: int, **kwargs):
-        super().__init__(**kwargs)
-        self._state = state
-        self._modes = modes
-        self._max_brightness = max_brightness
-        if max_brightness > 2:
-            self._brightness_levels: list[tuple[str, int]] = [
-                ("○  Off",  0),
-                ("◔  25%",  round(max_brightness * 0.25)),
-                ("◑  50%",  round(max_brightness * 0.50)),
-                ("◕  75%",  round(max_brightness * 0.75)),
-                ("●  100%", max_brightness),
-            ]
-        else:
-            self._brightness_levels = [
-                ("○  Off",    0),
-                ("◑  Medium", 1),
-                ("●  Full",   max_brightness),
-            ]
-        self.selected_brightness = max_brightness
-
-    def compose(self) -> ComposeResult:
-        yield Label("💡 Keyboard Lighting", classes="section-title")
-
-        yield Label("Zone", classes="section-title")
-        zone_options = [
-            ("Left",    "left"),
-            ("Middle",  "middle"),
-            ("Right",   "right"),
-            ("Corners", "corners"),
-            ("All",     "all"),
-        ]
-        yield Select(
-            [(name, val) for name, val in zone_options],
-            value="left",
-            id="zone-select",
-        )
-
-        yield Label("Mode", classes="section-title")
-        yield Select(
-            [(m.capitalize(), m) for m in self._modes],
-            value="static",
-            id="mode-select",
-        )
-
-        yield Label("Color Presets", classes="section-title")
-        with Horizontal(id="color-swatches"):
-            for name, hex_color in COLOR_PRESETS:
-                yield ColorSwatch(name, hex_color, id=f"swatch-{hex_color}")
-
-        yield Label("Color Preview", classes="section-title")
-        yield Static("  FFFFFF — White  ", id="selected-color-preview")
-
-        yield Label("Brightness", classes="section-title")
-        with Horizontal(id="brightness-row"):
-            for label, val in self._brightness_levels:
-                classes = "bright-btn -active-bright" if val == self.selected_brightness else "bright-btn"
-                yield Button(label, id=f"bright-{val}", classes=classes)
-
-        yield Button("✦  Apply Lighting", id="apply-btn", variant="primary")
-        yield Label("", id="status-msg")
-
-    def watch_selected_color(self, hex_color: str) -> None:
-        try:
-            preview = self.query_one("#selected-color-preview", Static)
-            r = int(hex_color[0:2], 16)
-            g = int(hex_color[2:4], 16)
-            b = int(hex_color[4:6], 16)
-            # Find color name
-            name = next(
-                (n for n, h in COLOR_PRESETS if h == hex_color.upper()),
-                "Custom"
-            )
-            preview.update(f"  #{hex_color.upper()} — {name}  ")
-            preview.styles.background = f"rgb({r},{g},{b})"
-            lum = 0.299 * r + 0.587 * g + 0.114 * b
-            preview.styles.color = "black" if lum > 128 else "white"
-        except NoMatches:
-            pass
-
-    def watch_selected_brightness(self, value: int) -> None:
-        for _, level in self._brightness_levels:
-            try:
-                btn = self.query_one(f"#bright-{level}", Button)
-                if level == value:
-                    btn.add_class("-active-bright")
-                else:
-                    btn.remove_class("-active-bright")
-            except NoMatches:
-                pass
-
-    def set_status(self, msg: str, ok: bool = True) -> None:
-        try:
-            lbl = self.query_one("#status-msg", Label)
-            color = "green" if ok else "red"
-            lbl.update(f"[{color}]{msg}[/{color}]")
-        except NoMatches:
-            pass
+    def power_plans(self) -> tuple[tuple[int, str], ...]:
+        return NEW_POWER_PLANS if self.new_power_plans else LEGACY_POWER_PLANS
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Main Application
+# Main Window
 # ─────────────────────────────────────────────────────────────────────────────
 
-APP_CSS = """
-Screen {
-    background: #0d0d0d;
-}
+class ExcaliburWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application) -> None:
+        super().__init__(application=app, title="Excalibur")
+        self.set_default_size(460, 560)
+        self.set_size_request(360, 440)
 
-Header {
-    background: #1a1a2e;
-    color: $accent;
-}
-
-Footer {
-    background: #1a1a2e;
-}
-
-TabbedContent {
-    height: 1fr;
-}
-
-TabPane {
-    padding: 1 2;
-}
-
-/* Dashboard tab */
-#dashboard-grid {
-    height: auto;
-    layout: grid;
-    grid-size: 2;
-    grid-gutter: 1;
-    margin-bottom: 1;
-}
-
-#fan-section {
-    height: auto;
-    layout: grid;
-    grid-size: 2;
-    grid-gutter: 1;
-    margin-bottom: 1;
-}
-
-/* Lighting tab */
-#lighting-container {
-    height: 1fr;
-}
-
-/* Power tab */
-#power-container {
-    height: auto;
-    padding: 1;
-}
-
-#power-container PowerPlanPanel {
-    margin-bottom: 1;
-}
-
-/* Notification / warning bar */
-#perm-warning {
-    background: $warning;
-    color: $background;
-    text-style: bold;
-    padding: 0 2;
-    height: 2;
-    content-align: center middle;
-    display: none;
-}
-#perm-warning.-visible { display: block; }
-
-/* Info panel */
-#info-panel {
-    border: round $panel;
-    padding: 1 2;
-    height: auto;
-    margin-bottom: 1;
-}
-#info-panel Label { margin-bottom: 0; }
-
-/* Misc */
-.muted { color: $text-muted; }
-.bold  { text-style: bold; }
-.danger { color: $error; }
-.success { color: $success; }
-"""
-
-
-class ExcaliburApp(App):
-    """Excalibur WMI TUI Control Center."""
-
-    CSS = APP_CSS
-    TITLE = "Excalibur WMI Control Center"
-    SUB_TITLE = "v1.0"
-
-    BINDINGS: ClassVar[list[Binding]] = [
-        Binding("q", "quit", "Quit"),
-        Binding("1", "tab_dashboard", "Dashboard"),
-        Binding("2", "tab_lighting", "Lighting"),
-        Binding("3", "tab_power", "Power"),
-        Binding("r", "refresh_now", "Refresh"),
-    ]
-
-    def __init__(self):
-        super().__init__()
         self._state = AppState()
-        self._state.hwmon_path = find_hwmon_path()
-        self._modes = get_available_modes()
-        self._max_brightness = get_max_brightness()
-        self._new_power_plans = detect_new_power_plans(self._state.hwmon_path)
-        self._power_plans = NEW_POWER_PLANS if self._new_power_plans else LEGACY_POWER_PLANS
-        self._fan_timer: Timer | None = None
+        self._state.refresh_driver_info()
+        self._selected_hex = "FFFFFF"
+        self._selected_zone = "all"
+        self._syncing_plan = False
+        self._syncing_lighting = False
+        self._poll_source_id: int | None = None
+        self._swatch_buttons: dict[str, Gtk.Button] = {}
 
-    # ── Layout ───────────────────────────────────────────────────────────────
-
-    def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
-
-        yield Static(
-            "⚠  Write permission denied — run with sudo for full control",
-            id="perm-warning",
-        )
-
-        with TabbedContent(id="tabs"):
-            with TabPane("📊 Dashboard", id="tab-dashboard"):
-                yield self._build_dashboard()
-
-            with TabPane("💡 Lighting", id="tab-lighting"):
-                yield self._build_lighting()
-
-            with TabPane("⚡ Power", id="tab-power"):
-                yield self._build_power()
-
-            with TabPane("ℹ  About", id="tab-about"):
-                yield self._build_about()
-
-        yield Footer()
-
-    def _build_dashboard(self) -> Widget:
-        return Vertical(
-            LogoWidget(),
-            Static("Fan Speeds", classes="bold muted"),
-            Horizontal(
-                FanGauge("🌀 CPU Fan", id="cpu-gauge"),
-                FanGauge("🌀 GPU Fan", id="gpu-gauge"),
-                id="fan-section",
-            ),
-            PowerPlanPanel(self._power_plans, id="plan-panel-dash"),
-            id="dashboard-container",
-        )
-
-    def _build_lighting(self) -> Widget:
-        return ScrollableContainer(
-            LightingPanel(
-                self._state,
-                self._modes,
-                self._max_brightness,
-                id="lighting-panel",
-            ),
-            id="lighting-container",
-        )
-
-    def _build_power(self) -> Widget:
-        if self._new_power_plans:
-            hint = (
-                "\n[dim]Changing the power plan immediately alters the firmware fan curves.\n"
-                "High Performance and Gaming modes increase fan noise and performance.\n"
-                "Office mode prioritises battery life and quiet operation.[/dim]"
-            )
-        else:
-            hint = (
-                "\n[dim]Changing the power plan immediately alters the firmware fan curves.\n"
-                "High Power and Gaming modes will increase fan noise and performance.\n"
-                "Text Mode and Low Power prioritise battery life and quiet operation.[/dim]"
-            )
-        return ScrollableContainer(
-            Static("⚡ Power Management", classes="bold"),
-            PowerPlanPanel(self._power_plans, id="plan-panel-power"),
-            Static(hint),
-            id="power-container",
-        )
-
-    def _build_about(self) -> Widget:
-        hwmon = self._state.hwmon_path or "[red]NOT FOUND[/red]"
-        driver_present = "✅ Loaded" if self._state.hwmon_path else "❌ Not detected"
-        return Vertical(
-            Static(ASCII_LOGO),
-            Static(
-                f"[bold]excalibur-wmi[/bold] Control Center\n\n"
-                f"  Driver status : {driver_present}\n"
-                f"  hwmon path    : [cyan]{hwmon}[/cyan]\n"
-                f"  LED base      : [cyan]{LED_BASE}/excalibur::kbd_backlight-*[/cyan]\n\n"
-                "[dim]Source: github.com/thekayrasari/excalibur\n"
-                "License: GPL-2.0-or-later[/dim]"
-            ),
-            id="about-container",
-        )
-
-    # ── Lifecycle ─────────────────────────────────────────────────────────────
-
-    def on_mount(self) -> None:
-        self._fan_timer = self.set_interval(1.0, self._tick_fans)
-        # Initial read
+        self._build_ui()
+        self._update_banner()
+        self._sync_lighting_controls()
         self._tick_fans()
         self._load_power_plan()
 
-    # ── Fan polling ───────────────────────────────────────────────────────────
+        self._poll_source_id = GLib.timeout_add_seconds(1, self._on_poll_tick)
+        self.connect("close-request", self._on_close_request)
+
+    def _build_ui(self) -> None:
+        self._toast_overlay = Adw.ToastOverlay()
+        self.set_content(self._toast_overlay)
+
+        toolbar_view = Adw.ToolbarView()
+        self._toast_overlay.set_child(toolbar_view)
+
+        header = Adw.HeaderBar()
+        header.set_title_widget(Adw.WindowTitle(title="Excalibur"))
+
+        menu = Gio.Menu()
+        menu.append("Refresh", "win.refresh")
+        menu.append("About", "app.about")
+        menu.append("Quit", "app.quit")
+
+        menu_btn = Gtk.MenuButton(
+            icon_name="open-menu-symbolic",
+            tooltip_text="Menu",
+            menu_model=menu,
+        )
+        header.pack_end(menu_btn)
+        toolbar_view.add_top_bar(header)
+
+        self._banner = Adw.Banner(button_label="Recheck")
+        self._banner.connect("button-clicked", lambda *_: self.refresh_all())
+        toolbar_view.add_top_bar(self._banner)
+
+        page = Adw.PreferencesPage()
+        page.add(self._build_power_group())
+        page.add(self._build_fans_group())
+        page.add(self._build_lighting_group())
+        toolbar_view.set_content(page)
+
+        refresh_action = Gio.SimpleAction.new("refresh", None)
+        refresh_action.connect("activate", lambda *_: self.refresh_all())
+        self.add_action(refresh_action)
+
+    def _build_power_group(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title="Power Profile")
+
+        self._plan_toggle_group = Adw.ToggleGroup(homogeneous=True, hexpand=True)
+        for plan_id, label in self._state.power_plans:
+            toggle = Adw.Toggle(name=str(plan_id), label=label)
+            self._plan_toggle_group.add(toggle)
+        self._plan_toggle_group.connect("notify::active-name", self._on_plan_toggle_changed)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.set_margin_top(8)
+        box.set_margin_bottom(8)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.append(self._plan_toggle_group)
+
+        group.add(self._make_custom_row(box))
+        return group
+
+    def _build_fans_group(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title="Fans")
+
+        self._cpu_rpm_label = self._make_rpm_label()
+        cpu_row = Adw.ActionRow(title="CPU")
+        cpu_row.add_suffix(self._cpu_rpm_label)
+        group.add(cpu_row)
+
+        self._gpu_rpm_label = self._make_rpm_label()
+        gpu_row = Adw.ActionRow(title="GPU")
+        gpu_row.add_suffix(self._gpu_rpm_label)
+        group.add(gpu_row)
+
+        return group
+
+    def _build_lighting_group(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(
+            title="Keyboard Lighting",
+            description="Brightness applies to left, middle, and right together; corners are independent.",
+        )
+
+        # Zone
+        self._zone_row = Adw.ComboRow(
+            title="Zone",
+            model=Gtk.StringList.new([ZONE_LABELS[z] for z in ZONE_OPTIONS]),
+        )
+        self._zone_row.set_selected(ZONE_OPTIONS.index(self._selected_zone))
+        self._zone_row.connect("notify::selected", self._on_zone_changed)
+        group.add(self._zone_row)
+
+        # Mode
+        self._mode_row = Adw.ComboRow(
+            title="Mode",
+            model=Gtk.StringList.new([m.capitalize() for m in self._state.modes]),
+        )
+        group.add(self._mode_row)
+
+        # Color picker + hex readout
+        color_row = Adw.ActionRow(title="Color")
+        self._hex_label = Gtk.Label(label="#FFFFFF", valign=Gtk.Align.CENTER)
+        self._hex_label.add_css_class("hex-label")
+        self._hex_label.add_css_class("dim-label")
+
+        dialog = Gtk.ColorDialog(title="Choose Color", with_alpha=False)
+        self._color_button = Gtk.ColorDialogButton(
+            dialog=dialog,
+            valign=Gtk.Align.CENTER,
+        )
+        self._color_button.set_rgba(hex_to_rgba(self._selected_hex))
+        self._color_button.connect("notify::rgba", self._on_color_dialog_changed)
+
+        color_row.add_suffix(self._hex_label)
+        color_row.add_suffix(self._color_button)
+        group.add(color_row)
+
+        # Compact preset swatches
+        swatch_box = Gtk.FlowBox(
+            selection_mode=Gtk.SelectionMode.NONE,
+            homogeneous=False,
+            max_children_per_line=11,
+            min_children_per_line=6,
+            column_spacing=8,
+            row_spacing=8,
+        )
+        swatch_box.set_margin_top(10)
+        swatch_box.set_margin_bottom(10)
+        swatch_box.set_margin_start(12)
+        swatch_box.set_margin_end(12)
+        swatch_box.set_halign(Gtk.Align.CENTER)
+
+        for name, hex_color in COLOR_PRESETS:
+            btn = Gtk.Button(tooltip_text=f"{name} (#{hex_color})")
+            btn.add_css_class("color-swatch")
+            btn.add_css_class(f"swatch-{hex_color.lower()}")
+            btn.connect("clicked", self._on_swatch_clicked, hex_color)
+            self._swatch_buttons[hex_color] = btn
+            swatch_box.append(btn)
+
+        group.add(self._make_custom_row(swatch_box))
+
+        # Brightness slider
+        self._brightness_adj = Gtk.Adjustment(
+            value=self._state.max_brightness,
+            lower=0,
+            upper=self._state.max_brightness,
+            step_increment=1,
+            page_increment=max(1, self._state.max_brightness // 10),
+        )
+        self._brightness_scale = Gtk.Scale(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            adjustment=self._brightness_adj,
+            draw_value=False,
+            hexpand=True,
+            valign=Gtk.Align.CENTER,
+        )
+        self._brightness_scale.set_size_request(140, -1)
+        self._brightness_scale.connect("value-changed", self._on_brightness_changed)
+
+        self._brightness_value_label = Gtk.Label(
+            xalign=1.0,
+            width_chars=4,
+            valign=Gtk.Align.CENTER,
+        )
+        self._brightness_value_label.set_margin_start(8)
+        self._brightness_value_label.set_margin_end(4)
+        self._brightness_value_label.add_css_class("dim-label")
+        self._brightness_value_label.add_css_class("hex-label")
+
+        bright_controls = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=4,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+        )
+        bright_controls.append(self._brightness_scale)
+        bright_controls.append(self._brightness_value_label)
+
+        bright_row = Adw.ActionRow(title="Brightness")
+        bright_row.add_suffix(bright_controls)
+        group.add(bright_row)
+
+        # Single Apply button
+        apply_btn = Gtk.Button(label="Apply")
+        apply_btn.add_css_class("suggested-action")
+        apply_btn.add_css_class("pill")
+        apply_btn.set_halign(Gtk.Align.END)
+        apply_btn.set_margin_top(14)
+        apply_btn.set_size_request(120, -1)
+        apply_btn.connect("clicked", lambda *_: self._apply_lighting())
+        group.add(apply_btn)
+
+        self._update_brightness_label()
+        self._update_swatch_selection()
+        return group
+
+    @staticmethod
+    def _make_rpm_label() -> Gtk.Label:
+        lbl = Gtk.Label(label="Stopped", xalign=1.0, valign=Gtk.Align.CENTER)
+        lbl.add_css_class("rpm-value")
+        lbl.add_css_class("rpm-stopped")
+        return lbl
+
+    @staticmethod
+    def _make_custom_row(child: Gtk.Widget) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow(activatable=False, selectable=False)
+        row.set_child(child)
+        return row
+
+    # ── Status & Polling ─────────────────────────────────────────────────────
+
+    def _update_banner(self) -> None:
+        if not self._state.driver_loaded:
+            self._banner.set_title("excalibur-wmi driver is not loaded")
+            self._banner.set_revealed(True)
+        elif not has_write_access(self._state.hwmon_path):
+            self._banner.set_title("Read-only sysfs — check udev rules and wheel/sudo group")
+            self._banner.set_revealed(True)
+        elif self._state.led_present and not self._state.has_custom_attrs:
+            self._banner.set_title(
+                "Loaded driver omits color/mode attrs — rebuild & reload module for modes"
+            )
+            self._banner.set_revealed(True)
+        else:
+            self._banner.set_revealed(False)
+
+    def _show_toast(self, message: str, timeout: int = 2) -> None:
+        self._toast_overlay.add_toast(Adw.Toast(title=message, timeout=timeout))
+
+    def _on_poll_tick(self) -> bool:
+        if self._poll_source_id is None:
+            return GLib.SOURCE_REMOVE
+        self._tick_fans()
+        self._load_power_plan()
+        return GLib.SOURCE_CONTINUE
+
+    def _on_close_request(self, _window: Gtk.Window) -> bool:
+        if self._poll_source_id is not None:
+            GLib.source_remove(self._poll_source_id)
+            self._poll_source_id = None
+        return False
 
     def _tick_fans(self) -> None:
         hwmon = self._state.hwmon_path
         if not hwmon:
+            self._set_fan_label(self._cpu_rpm_label, 0)
+            self._set_fan_label(self._gpu_rpm_label, 0)
             return
 
-        cpu_raw = _read(f"{hwmon}/fan1_input")
-        gpu_raw = _read(f"{hwmon}/fan2_input")
+        for label, node in (
+            (self._cpu_rpm_label, "fan1_input"),
+            (self._gpu_rpm_label, "fan2_input"),
+        ):
+            raw = _read(f"{hwmon}/{node}")
+            try:
+                rpm = int(raw) if raw else 0
+            except ValueError:
+                rpm = 0
+            self._set_fan_label(label, rpm)
 
-        try:
-            self._state.cpu_rpm = int(cpu_raw) if cpu_raw else 0
-        except ValueError:
-            self._state.cpu_rpm = 0
+    @staticmethod
+    def _set_fan_label(label: Gtk.Label, rpm: int) -> None:
+        for cls in ("rpm-stopped", "rpm-low", "rpm-mid", "rpm-high"):
+            label.remove_css_class(cls)
 
-        try:
-            self._state.gpu_rpm = int(gpu_raw) if gpu_raw else 0
-        except ValueError:
-            self._state.gpu_rpm = 0
-
-        # Update gauge widgets
-        try:
-            self.query_one("#cpu-gauge", FanGauge).rpm = self._state.cpu_rpm
-            self.query_one("#gpu-gauge", FanGauge).rpm = self._state.gpu_rpm
-        except NoMatches:
-            pass
+        if rpm <= 0:
+            label.set_label("Stopped")
+            label.add_css_class("rpm-stopped")
+        elif rpm < 2000:
+            label.set_label(f"{rpm:,} RPM")
+            label.add_css_class("rpm-low")
+        elif rpm < 4000:
+            label.set_label(f"{rpm:,} RPM")
+            label.add_css_class("rpm-mid")
+        else:
+            label.set_label(f"{rpm:,} RPM")
+            label.add_css_class("rpm-high")
 
     def _load_power_plan(self) -> None:
         hwmon = self._state.hwmon_path
         if not hwmon:
             return
         raw = _read(f"{hwmon}/pwm1")
-        if raw:
-            try:
-                plan = int(raw)
-                self._state.power_plan = plan
-                self._update_plan_ui(plan)
-            except ValueError:
-                pass
-
-    def _update_plan_ui(self, plan: int) -> None:
-        for panel_id in ("#plan-panel-dash", "#plan-panel-power"):
-            try:
-                self.query_one(panel_id, PowerPlanPanel).active_plan = plan
-            except NoMatches:
-                pass
-
-    # ── Event handlers ────────────────────────────────────────────────────────
-
-    @on(Button.Pressed)
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        btn_id = event.button.id or ""
-
-        # Power plan buttons
-        if btn_id.startswith("plan-"):
-            try:
-                plan_num = int(btn_id.split("-")[1])
-                self._set_power_plan(plan_num)
-            except (ValueError, IndexError):
-                pass
+        if raw is None:
             return
-
-        # Brightness buttons
-        if btn_id.startswith("bright-"):
-            try:
-                level = int(btn_id.split("-")[1])
-                try:
-                    panel = self.query_one("#lighting-panel", LightingPanel)
-                    panel.selected_brightness = level
-                except NoMatches:
-                    pass
-            except (ValueError, IndexError):
-                pass
-            return
-
-        # Apply lighting
-        if btn_id == "apply-btn":
-            self._apply_lighting()
-            return
-
-    @on(Select.Changed, "#zone-select")
-    def on_zone_changed(self, event: Select.Changed) -> None:
-        pass  # Zone selection is read at apply time
-
-    @on(Select.Changed, "#mode-select")
-    def on_mode_changed(self, event: Select.Changed) -> None:
-        if event.value and event.value != Select.BLANK:
-            try:
-                panel = self.query_one("#lighting-panel", LightingPanel)
-                panel.selected_mode = str(event.value)
-            except NoMatches:
-                pass
-
-    @on(ColorSwatch.Selected)
-    def on_swatch_selected(self, event: ColorSwatch.Selected) -> None:
-        """Handle color swatch clicks."""
         try:
-            panel = self.query_one("#lighting-panel", LightingPanel)
-            panel.selected_color = event.swatch.hex_color
-            for swatch in self.query(ColorSwatch):
-                swatch.remove_class("-selected")
-            event.swatch.add_class("-selected")
-        except NoMatches:
-            pass
-
-    # ── Sysfs write actions ───────────────────────────────────────────────────
-
-    def _set_power_plan(self, plan: int) -> None:
-        hwmon = self._state.hwmon_path
-        if not hwmon:
-            self._show_warning("hwmon device not found. Is the driver loaded?")
+            plan = int(raw)
+        except ValueError:
             return
+        if plan != self._state.power_plan:
+            self._state.power_plan = plan
+            self._sync_plan_ui(plan)
 
-        ok, err = _write(f"{hwmon}/pwm1", str(plan))
-        if not ok:
-            self._show_perm_warning(err)
-            return
-
-        self._state.power_plan = plan
-        self._update_plan_ui(plan)
-
-    def _apply_lighting(self) -> None:
+    def _sync_plan_ui(self, plan: int) -> None:
+        self._syncing_plan = True
         try:
-            panel = self.query_one("#lighting-panel", LightingPanel)
-        except NoMatches:
-            return
+            self._plan_toggle_group.set_active_name(str(plan))
+        finally:
+            self._syncing_plan = False
 
-        zone_val = self.query_one("#zone-select", Select).value
-        mode_val = self.query_one("#mode-select", Select).value
-        color    = panel.selected_color
-        bright   = panel.selected_brightness
-        zone     = str(zone_val) if zone_val != Select.BLANK else "left"
-        mode     = str(mode_val) if mode_val != Select.BLANK else "static"
-
-        # ── Determine which sysfs zones to write color+mode to ───────────────
-        # The "all" pseudo-zone expands to all four physical zones.
-        # "left", "middle", "right" and "corners" map 1-to-1.
-        zones_to_write = list(ZONE_NAMES) if zone == "all" else [zone]
-
-        errors = []
-
-        # ── Step 1: color + mode — always safe per-zone ───────────────────────
-        for z in zones_to_write:
-            for attr, value in [("color", color), ("mode", mode)]:
-                ok, err = _write(led_path(z, attr), value)
-                if not ok:
-                    errors.append(err)
-                    break
-            else:
-                self._state.zones[z].color = color
-                self._state.zones[z].mode  = mode
-
-        if errors:
-            panel.set_status("✗ " + errors[0].split("\n")[0], ok=False)
-            self._show_perm_warning(errors[0])
-            return
-
-        # ── Step 2: brightness ────────────────────────────────────────────────
-        # HARDWARE CONSTRAINT: the driver's brightness_set for keyboard zones
-        # always uses ZONE_ALL_KBD and broadcasts the *triggering zone's* full
-        # color to all three keyboard zones — there is no per-zone brightness.
-        # Writing brightness for a single kbd zone (left/middle/right) would
-        # therefore overwrite the other zones' colors with the selected one.
-        #
-        # Safe rules:
-        #   "all"     → write brightness once (all colors already set above)
-        #   "corners" → always safe, corners are fully independent
-        #   single kbd zone (left/middle/right) → SKIP brightness write
-        #
-        # The brightness slider still controls what gets applied on "All" or
-        # future writes; we just don't fire the broadcast for single-zone ops.
-
-        if zone == "all":
-            # Write to left (arbitrary) — firmware propagates to all kbd zones.
-            ok, err = _write(led_path("left", "brightness"), str(bright))
-            if not ok:
-                errors.append(err)
-            else:
-                for z in ("left", "middle", "right"):
-                    self._state.zones[z].brightness = bright
-
-            if not errors:
-                ok, err = _write(led_path("corners", "brightness"), str(bright))
-                if not ok:
-                    errors.append(err)
-                else:
-                    self._state.zones["corners"].brightness = bright
-
-        elif zone == "corners":
-            ok, err = _write(led_path("corners", "brightness"), str(bright))
-            if not ok:
-                errors.append(err)
-            else:
-                self._state.zones["corners"].brightness = bright
-
-        # else: single kbd zone — skip brightness write (see comment above)
-
-        if errors:
-            panel.set_status("✗ " + errors[0].split("\n")[0], ok=False)
-            self._show_perm_warning(errors[0])
-        else:
-            zone_label = "All Zones" if zone == "all" else zone.capitalize()
-            brightness_note = ""
-            if zone in ("left", "middle", "right"):
-                brightness_note = "  (brightness: use All Zones to change)"
-            panel.set_status(
-                f"✓ Applied to {zone_label}: {mode} mode, #{color}, "
-                f"brightness {bright}{brightness_note}"
-            )
-
-    def _show_perm_warning(self, msg: str) -> None:
-        try:
-            bar = self.query_one("#perm-warning", Static)
-            bar.update(f"⚠  {msg.split(chr(10))[0]}")
-            bar.add_class("-visible")
-        except NoMatches:
-            pass
-
-    def _show_warning(self, msg: str) -> None:
-        self._show_perm_warning(msg)
-
-    # ── Key actions ───────────────────────────────────────────────────────────
-
-    def action_tab_dashboard(self) -> None:
-        try:
-            self.query_one(TabbedContent).active = "tab-dashboard"
-        except NoMatches:
-            pass
-
-    def action_tab_lighting(self) -> None:
-        try:
-            self.query_one(TabbedContent).active = "tab-lighting"
-        except NoMatches:
-            pass
-
-    def action_tab_power(self) -> None:
-        try:
-            self.query_one(TabbedContent).active = "tab-power"
-        except NoMatches:
-            pass
-
-    def action_refresh_now(self) -> None:
+    def refresh_all(self) -> None:
+        self._state.refresh_driver_info()
+        self._update_banner()
+        self._sync_lighting_controls()
         self._tick_fans()
         self._load_power_plan()
 
+    # ── Handlers ─────────────────────────────────────────────────────────────
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Entry point
-# ─────────────────────────────────────────────────────────────────────────────
+    def _on_plan_toggle_changed(self, group: Adw.ToggleGroup, _param: object) -> None:
+        if self._syncing_plan:
+            return
+        active = group.get_active_name()
+        if active is None:
+            return
+        try:
+            plan_id = int(active)
+        except ValueError:
+            return
 
-def check_driver() -> None:
-    """Warn early if the driver is not loaded at all."""
-    led_glob = glob.glob(f"{LED_BASE}/excalibur::kbd_backlight-*")
-    hwmon = find_hwmon_path()
-    if not led_glob and not hwmon:
-        print(
-            "\033[93m⚠  WARNING: excalibur-wmi driver does not appear to be loaded.\033[0m\n"
-            "   LED sysfs nodes and hwmon device were not found.\n"
-            "   The TUI will still launch but controls will have no effect.\n"
-            "   Load the driver first:\n"
-            "     sudo modprobe excalibur\n"
-            "   or verify with:\n"
-            "     lsmod | grep excalibur\n",
-            file=sys.stderr,
+        hwmon = self._state.hwmon_path
+        if not hwmon:
+            self._update_banner()
+            self._show_toast("Driver not loaded")
+            return
+
+        ok, err = _write(f"{hwmon}/pwm1", str(plan_id))
+        if not ok:
+            self._update_banner()
+            self._show_toast(err, timeout=4)
+            if self._state.power_plan is not None:
+                self._sync_plan_ui(self._state.power_plan)
+            return
+
+        self._state.power_plan = plan_id
+
+    def _on_zone_changed(self, row: Adw.ComboRow, _param: object) -> None:
+        idx = row.get_selected()
+        if 0 <= idx < len(ZONE_OPTIONS):
+            self._selected_zone = ZONE_OPTIONS[idx]
+            self._sync_lighting_controls()
+
+    def _sync_lighting_controls(self) -> None:
+        ref_zone = "left" if self._selected_zone == "all" else self._selected_zone
+        zstate = self._state.zones.get(ref_zone)
+        if not zstate:
+            return
+
+        self._syncing_lighting = True
+        try:
+            self._mode_row.set_sensitive(self._state.has_custom_attrs)
+            if zstate.mode in self._state.modes:
+                self._mode_row.set_selected(self._state.modes.index(zstate.mode))
+            self._selected_hex = zstate.color
+            self._color_button.set_rgba(hex_to_rgba(zstate.color))
+            self._hex_label.set_label(f"#{zstate.color}")
+            self._brightness_adj.set_value(zstate.brightness)
+            self._update_brightness_label()
+            self._update_swatch_selection()
+        finally:
+            self._syncing_lighting = False
+
+    def _on_color_dialog_changed(
+        self, button: Gtk.ColorDialogButton, _param: object
+    ) -> None:
+        if self._syncing_lighting:
+            return
+        self._selected_hex = rgba_to_hex(button.get_rgba())
+        self._hex_label.set_label(f"#{self._selected_hex}")
+        self._update_swatch_selection()
+
+    def _on_swatch_clicked(self, _button: Gtk.Button, hex_color: str) -> None:
+        self._selected_hex = hex_color.upper()
+        self._syncing_lighting = True
+        try:
+            self._color_button.set_rgba(hex_to_rgba(self._selected_hex))
+            self._hex_label.set_label(f"#{self._selected_hex}")
+        finally:
+            self._syncing_lighting = False
+        self._update_swatch_selection()
+
+    def _update_swatch_selection(self) -> None:
+        current = self._selected_hex.upper()
+        for hex_color, btn in self._swatch_buttons.items():
+            if hex_color == current:
+                btn.add_css_class("selected-swatch")
+            else:
+                btn.remove_css_class("selected-swatch")
+
+    def _on_brightness_changed(self, _scale: Gtk.Scale) -> None:
+        self._update_brightness_label()
+
+    def _update_brightness_label(self) -> None:
+        val = int(round(self._brightness_adj.get_value()))
+        if self._state.max_brightness > 2:
+            pct = round((val / self._state.max_brightness) * 100)
+            self._brightness_value_label.set_label(f"{pct}%")
+        else:
+            self._brightness_value_label.set_label(f"{val}/{self._state.max_brightness}")
+
+    def _apply_lighting(self) -> None:
+        if not self._state.led_present:
+            self._update_banner()
+            self._show_toast("LED nodes not found")
+            return
+
+        zone = self._selected_zone
+        mode_idx = self._mode_row.get_selected()
+        mode = (
+            self._state.modes[mode_idx]
+            if 0 <= mode_idx < len(self._state.modes)
+            else "static"
         )
+        color = self._selected_hex.upper()
+        brightness = int(round(self._brightness_adj.get_value()))
+
+        targets = list(ZONE_NAMES) if zone == "all" else [zone]
+
+        for z in targets:
+            color_file = led_path(z, "color")
+            multi_file = led_path(z, "multi_intensity")
+            mode_file = led_path(z, "mode")
+
+            if os.path.exists(color_file):
+                ok, err = _write(color_file, color)
+                if not ok:
+                    self._update_banner()
+                    self._show_toast(err, timeout=4)
+                    return
+            elif os.path.exists(multi_file):
+                r = int(color[0:2], 16)
+                g = int(color[2:4], 16)
+                b = int(color[4:6], 16)
+                ok, err = _write(multi_file, f"{r} {g} {b}")
+                if not ok:
+                    self._update_banner()
+                    self._show_toast(err, timeout=4)
+                    return
+
+            if os.path.exists(mode_file):
+                ok, err = _write(mode_file, mode)
+                if not ok:
+                    self._update_banner()
+                    self._show_toast(err, timeout=4)
+                    return
+                self._state.zones[z].mode = mode
+
+            self._state.zones[z].color = color
+
+        bright_target = "left" if zone == "all" else zone
+        ok, err = _write(led_path(bright_target, "brightness"), str(brightness))
+        if not ok:
+            self._update_banner()
+            self._show_toast(err, timeout=4)
+            return
+
+        if zone == "all":
+            ok, err = _write(led_path("corners", "brightness"), str(brightness))
+            if not ok:
+                self._update_banner()
+                self._show_toast(err, timeout=4)
+                return
+            for z in ZONE_NAMES:
+                self._state.zones[z].brightness = brightness
+        elif zone == "corners":
+            self._state.zones["corners"].brightness = brightness
+        else:
+            for z in ("left", "middle", "right"):
+                self._state.zones[z].brightness = brightness
+
+        self._show_toast(f"Applied to {ZONE_LABELS[zone]}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Application
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ExcaliburApplication(Adw.Application):
+    def __init__(self) -> None:
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self._window: ExcaliburWindow | None = None
+
+        quit_action = Gio.SimpleAction.new("quit", None)
+        quit_action.connect("activate", lambda *_: self.quit())
+        self.add_action(quit_action)
+
+        about_action = Gio.SimpleAction.new("about", None)
+        about_action.connect("activate", self._on_about)
+        self.add_action(about_action)
+
+        self.set_accels_for_action("app.quit", ["<Primary>q"])
+        self.set_accels_for_action("win.refresh", ["<Primary>r", "F5"])
+
+    def do_startup(self) -> None:
+        Adw.Application.do_startup(self)
+        provider = Gtk.CssProvider()
+        provider.load_from_string(CUSTOM_CSS)
+        display = Gdk.Display.get_default()
+        if display is not None:
+            if LOCAL_ICON_DIR.is_dir():
+                Gtk.IconTheme.get_for_display(display).add_search_path(
+                    str(LOCAL_ICON_DIR)
+                )
+            Gtk.StyleContext.add_provider_for_display(
+                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+        Gtk.Window.set_default_icon_name(APP_ICON)
+
+    def do_activate(self) -> None:
+        if self._window is None:
+            self._window = ExcaliburWindow(self)
+        self._window.present()
+
+    def _on_about(self, _action: Gio.SimpleAction, _param: object) -> None:
+        hwmon = find_hwmon_path() or "Not found"
+        dialog = Adw.AboutDialog(
+            application_name="Excalibur",
+            application_icon=APP_ICON,
+            developer_name="Kayra Sari",
+            version=APP_VERSION,
+            license_type=Gtk.License.GPL_2_0,
+            website="https://github.com/thekayrasari/excalibur",
+            issue_url="https://github.com/thekayrasari/excalibur/issues",
+            comments="Power profiles, fan monitoring, and RGB lighting for Excalibur laptops.",
+            debug_info=f"hwmon: {hwmon}\nleds: {LED_BASE}/excalibur::kbd_backlight-*",
+        )
+        dialog.present(self._window)
+
+
+def main(argv: list[str] | None = None) -> int:
+    app = ExcaliburApplication()
+    return app.run(argv if argv is not None else sys.argv)
 
 
 if __name__ == "__main__":
-    check_driver()
-    app = ExcaliburApp()
-    app.run()
+    raise SystemExit(main())

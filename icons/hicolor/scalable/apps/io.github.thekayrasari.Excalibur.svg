@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <!-- Soft outer drop shadow -->
+    <filter id="cardShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="2.4" flood-color="#04060c" flood-opacity="0.48"/>
+    </filter>
+
+    <!-- Soft ambient RGB glows -->
+    <filter id="softGlow" x="-45%" y="-45%" width="190%" height="190%">
+      <feGaussianBlur stdDeviation="5.0"/>
+    </filter>
+
+    <filter id="barGlow" x="-30%" y="-140%" width="160%" height="380%">
+      <feGaussianBlur stdDeviation="3.0"/>
+    </filter>
+
+    <filter id="coreGlow" x="-140%" y="-20%" width="380%" height="140%">
+      <feGaussianBlur stdDeviation="1.8"/>
+    </filter>
+
+    <filter id="cornerGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="2.2"/>
+    </filter>
+
+    <!-- Extruded 3D bottom lip (matches GNOME HIG tile depth) -->
+    <linearGradient id="baseEdgeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0c1018"/>
+      <stop offset="22%" stop-color="#263047"/>
+      <stop offset="50%" stop-color="#141926"/>
+      <stop offset="78%" stop-color="#263047"/>
+      <stop offset="100%" stop-color="#0a0d14"/>
+    </linearGradient>
+
+    <!-- Dark anodized chassis top face -->
+    <linearGradient id="tileBg" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#262e42"/>
+      <stop offset="50%" stop-color="#171c29"/>
+      <stop offset="100%" stop-color="#0e111a"/>
+    </linearGradient>
+
+    <!-- Soft top-down brushed glass sheen (no hard seam) -->
+    <linearGradient id="topSheen" x1="15%" y1="0%" x2="70%" y2="62%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="48%" stop-color="#c9d8ff" stop-opacity="0.025"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Outer rim highlight for contrast on both light and dark themes -->
+    <linearGradient id="tileRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="30%" stop-color="#a5b8ff" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.34"/>
+    </linearGradient>
+
+    <!-- Subtle inner recessed deck -->
+    <linearGradient id="plateGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0b0e16"/>
+      <stop offset="100%" stop-color="#141a28"/>
+    </linearGradient>
+
+    <!-- Cohesive 4-zone RGB spectrum -->
+    <linearGradient id="rgbSpectrum" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="34%" stop-color="#3b82f6"/>
+      <stop offset="68%" stop-color="#a855f7"/>
+      <stop offset="100%" stop-color="#ff2e93"/>
+    </linearGradient>
+
+    <linearGradient id="rgbCoreVert" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#ff2e93"/>
+      <stop offset="36%" stop-color="#a855f7"/>
+      <stop offset="72%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#00f0ff"/>
+    </linearGradient>
+
+    <linearGradient id="cornerLeftGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00f0ff"/>
+      <stop offset="100%" stop-color="#00e5ff" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="cornerRightGrad" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ff2e93"/>
+      <stop offset="100%" stop-color="#ff2e93" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Ambient backlight pools behind blade -->
+    <radialGradient id="auraCyan" cx="40%" cy="46%" r="37%">
+      <stop offset="0%" stop-color="#00e5ff" stop-opacity="0.48"/>
+      <stop offset="58%" stop-color="#00a8ff" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#00e5ff" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="auraMagenta" cx="62%" cy="44%" r="38%">
+      <stop offset="0%" stop-color="#ff2e93" stop-opacity="0.44"/>
+      <stop offset="55%" stop-color="#a855f7" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#ff2e93" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Machined titanium blade facets -->
+    <linearGradient id="bladeLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="48%" stop-color="#e4edf9"/>
+      <stop offset="100%" stop-color="#adbdd9"/>
+    </linearGradient>
+
+    <linearGradient id="bladeRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#bdcde4"/>
+      <stop offset="54%" stop-color="#7c8ea9"/>
+      <stop offset="100%" stop-color="#53627c"/>
+    </linearGradient>
+
+    <!-- Crossguard bevel gradients -->
+    <linearGradient id="guardTop" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#cad7eb"/>
+      <stop offset="50%" stop-color="#f7faff"/>
+      <stop offset="100%" stop-color="#9caec9"/>
+    </linearGradient>
+
+    <linearGradient id="guardBottom" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4e5c75"/>
+      <stop offset="50%" stop-color="#7e8ea9"/>
+      <stop offset="100%" stop-color="#404c63"/>
+    </linearGradient>
+
+    <!-- Grip -->
+    <linearGradient id="gripGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2a3245"/>
+      <stop offset="46%" stop-color="#5a6882"/>
+      <stop offset="100%" stop-color="#1e2433"/>
+    </linearGradient>
+
+    <clipPath id="faceClip">
+      <rect x="12" y="10" width="104" height="102" rx="23" ry="23"/>
+    </clipPath>
+  </defs>
+
+  <!-- 3D bottom lip -->
+  <rect x="12" y="14" width="104" height="102" rx="23" ry="23"
+        fill="url(#baseEdgeGrad)" filter="url(#cardShadow)"/>
+
+  <!-- Main rounded square face -->
+  <g clip-path="url(#faceClip)">
+    <rect x="12" y="10" width="104" height="102" rx="23" ry="23" fill="url(#tileBg)"/>
+
+    <!-- Recessed inner plate -->
+    <rect x="18" y="16" width="92" height="90" rx="18" ry="18"
+          fill="url(#plateGrad)" fill-opacity="0.42"
+          stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+
+    <!-- Smooth top sheen -->
+    <rect x="12" y="10" width="104" height="102" rx="23" ry="23" fill="url(#topSheen)"/>
+
+    <!-- Corner RGB accent arcs hugging the inner bevel (represents "corners" zone) -->
+    <path d="M18 35 A18 18 0 0 1 36 16" fill="none" stroke="url(#cornerLeftGrad)"
+          stroke-width="3.2" stroke-linecap="round" opacity="0.65" filter="url(#cornerGlow)"/>
+    <path d="M18.5 34 A17.5 17.5 0 0 1 36 16.5" fill="none" stroke="url(#cornerLeftGrad)"
+          stroke-width="2.0" stroke-linecap="round" opacity="0.95"/>
+
+    <path d="M92 16 A18 18 0 0 1 110 35" fill="none" stroke="url(#cornerRightGrad)"
+          stroke-width="3.2" stroke-linecap="round" opacity="0.65" filter="url(#cornerGlow)"/>
+    <path d="M92 16.5 A17.5 17.5 0 0 1 109.5 34" fill="none" stroke="url(#cornerRightGrad)"
+          stroke-width="2.0" stroke-linecap="round" opacity="0.95"/>
+
+    <!-- Dual-tone ambient RGB glow -->
+    <circle cx="49" cy="52" r="38" fill="url(#auraCyan)"/>
+    <circle cx="79" cy="50" r="39" fill="url(#auraMagenta)"/>
+
+    <!-- Subtle sleek V-chevron frame terminating cleanly at the crossguard -->
+    <path d="M36 66 L64 22 L92 66" fill="none" stroke="url(#rgbSpectrum)"
+          stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round"
+          opacity="0.32" filter="url(#softGlow)"/>
+    <path d="M39 65 L64 26 L89 65" fill="none" stroke="url(#rgbSpectrum)"
+          stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"
+          opacity="0.5"/>
+
+    <!-- Halo right behind the blade -->
+    <path d="M64 16 L72 31 L71 66 L57 66 L56 31 Z"
+          fill="url(#rgbCoreVert)" opacity="0.44" filter="url(#softGlow)"/>
+
+    <!-- Emblem drop shadow -->
+    <g opacity="0.58" transform="translate(0, 3)">
+      <path d="M64 17 L72.5 31 L70.8 66.5 L57.2 66.5 L55.5 31 Z" fill="#04060c"/>
+      <path d="M35 67.5 L53 63 L75 63 L93 67.5 L86 73 L70 71 L58 71 L42 73 Z" fill="#04060c"/>
+      <rect x="60" y="71" width="8" height="15.5" rx="2" fill="#04060c"/>
+      <path d="M64 84.5 L69.5 89 L64 93.5 L58.5 89 Z" fill="#04060c"/>
+    </g>
+
+    <!-- Sword Blade (sleeker tapered silhouette) -->
+    <path d="M64 16 L55.5 31 L57.4 66.5 L64 66.5 Z" fill="url(#bladeLeft)"/>
+    <path d="M64 16 L72.5 31 L70.6 66.5 L64 66.5 Z" fill="url(#bladeRight)"/>
+
+    <!-- Crisp edge highlight on illuminated left side -->
+    <path d="M64 16.5 L55.8 31.2 L57.6 65" fill="none" stroke="#ffffff" stroke-opacity="0.72" stroke-width="0.9"/>
+
+    <!-- Glowing RGB fuller flowing straight into the crossguard jewel -->
+    <path d="M64 23 L66 30 L65.5 65.5 L62.5 65.5 L62 30 Z"
+          fill="url(#rgbCoreVert)" filter="url(#coreGlow)" opacity="0.9"/>
+    <path d="M64 24 L65.3 30.2 L65 65.2 L63 65.2 L62.7 30.2 Z"
+          fill="url(#rgbCoreVert)"/>
+    <path d="M64 26.8 L64.45 30.5 L64.35 64 L63.65 64 L63.55 30.5 Z"
+          fill="#ffffff" opacity="0.7"/>
+
+    <!-- Sculpted swept crossguard -->
+    <path d="M34 67 L52.5 62.6 L64 64.5 L75.5 62.6 L94 67 L87.5 72.2 L72 69.8 L64 72 L56 69.8 L40.5 72.2 Z"
+          fill="url(#guardTop)"/>
+    <path d="M34 67 L40.5 72.2 L56 69.8 L64 72 L72 69.8 L87.5 72.2 L94 67 L91.2 70.8 L86.5 74.2 L72 71.8 L64 74 L56 71.8 L41.5 74.2 L36.8 70.8 Z"
+          fill="url(#guardBottom)"/>
+
+    <!-- Center diamond core jewel -->
+    <path d="M64 60 L70.2 66.8 L64 73.6 L57.8 66.8 Z" fill="#141a26"/>
+    <path d="M64 62.2 L68.1 66.8 L64 71.4 L59.9 66.8 Z" fill="url(#rgbSpectrum)"/>
+    <path d="M64 62.2 L68.1 66.8 L64 66.8 Z" fill="#ffffff" opacity="0.38"/>
+
+    <!-- Grip -->
+    <rect x="60.4" y="73.2" width="7.2" height="12.6" rx="1.8" fill="url(#gripGrad)"/>
+    <line x1="60.4" y1="76.7" x2="67.6" y2="76.7" stroke="#0f1420" stroke-width="1.4"/>
+    <line x1="60.4" y1="80.0" x2="67.6" y2="80.0" stroke="#0f1420" stroke-width="1.4"/>
+    <line x1="60.4" y1="83.2" x2="67.6" y2="83.2" stroke="#0f1420" stroke-width="1.4"/>
+
+    <!-- Pommel -->
+    <path d="M64 84.2 L69.2 88.2 L64 92.2 L58.8 88.2 Z" fill="url(#guardTop)"/>
+    <path d="M64 88.2 L69.2 88.2 L64 92.2 L58.8 88.2 Z" fill="url(#guardBottom)" opacity="0.88"/>
+
+    <!-- 3-zone RGB keyboard lightbar (left / middle / right) -->
+    <g filter="url(#barGlow)" opacity="0.82">
+      <rect x="27" y="97.5" width="22" height="4.8" rx="2.4" fill="#00e5ff"/>
+      <rect x="53" y="97.5" width="22" height="4.8" rx="2.4" fill="#8b5cf6"/>
+      <rect x="79" y="97.5" width="22" height="4.8" rx="2.4" fill="#ff2e93"/>
+    </g>
+    <rect x="27" y="97.5" width="22" height="4.8" rx="2.4" fill="#00e5ff"/>
+    <rect x="53" y="97.5" width="22" height="4.8" rx="2.4" fill="#8b5cf6"/>
+    <rect x="79" y="97.5" width="22" height="4.8" rx="2.4" fill="#ff2e93"/>
+    <rect x="29" y="98.7" width="18" height="1.4" rx="0.7" fill="#e6fcff" opacity="0.68"/>
+    <rect x="55" y="98.7" width="18" height="1.4" rx="0.7" fill="#efe9ff" opacity="0.62"/>
+    <rect x="81" y="98.7" width="18" height="1.4" rx="0.7" fill="#ffe4f2" opacity="0.68"/>
+
+    <!-- Soft RGB spill reflection on bottom rim -->
+    <rect x="12" y="108" width="104" height="4" fill="url(#rgbSpectrum)" opacity="0.18"/>
+  </g>
+
+  <!-- Outer rim highlight -->
+  <rect x="12.5" y="10.5" width="103" height="101" rx="22.5" ry="22.5"
+        fill="none" stroke="url(#tileRim)" stroke-width="1"/>
+</svg>

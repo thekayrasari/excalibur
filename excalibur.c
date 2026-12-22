@@ -54,7 +54,7 @@ MODULE_LICENSE("GPL v2");
  * excalibur_set() takes (zone_id, data_word). The 32-bit data word
  * packs all LED attributes into four nibble/byte fields:
  *
- *   Bits [31:28]  mode      — animation mode  (nibble 1–6, see enum)
+ *   Bits [31:28]  mode      — animation mode  (nibble 0–7, see enum)
  *   Bits [27:24]  alpha     — brightness level 0–2
  *   Bits [23:16]  red       — 0–255
  *   Bits [15: 8]  green     — 0–255
@@ -663,7 +663,9 @@ static struct attribute *excalibur_zone_attrs[] = {
 	NULL,
 };
 
-ATTRIBUTE_GROUPS(excalibur_zone);
+static const struct attribute_group excalibur_zone_group = {
+	.attrs = excalibur_zone_attrs,
+};
 
 /* ================================================================
  * Power plan helpers & platform_profile (power-profiles-daemon)
@@ -1074,7 +1076,6 @@ static int excalibur_wmi_probe(struct wmi_device *wdev, const void *context)
 		cdev->name                   = excalibur_zone_names[i];
 		cdev->max_brightness         = EXCALIBUR_KBD_MAX_BRIGHTNESS;
 		cdev->brightness             = 0;
-		cdev->groups                 = excalibur_zone_groups;
 
 		if (is_corner) {
 			cdev->brightness_set = excalibur_corner_brightness_set;
@@ -1086,6 +1087,15 @@ static int excalibur_wmi_probe(struct wmi_device *wdev, const void *context)
 
 		ret = devm_led_classdev_multicolor_register(&wdev->dev,
 							    &zone->mc_cdev);
+		if (ret)
+			return ret;
+
+		/*
+		 * led_classdev_multicolor_register_ext() overwrites cdev->groups
+		 * with led_multicolor_groups, so attach our custom sysfs group
+		 * (color, mode, available_modes, raw) after registration.
+		 */
+		ret = devm_device_add_group(cdev->dev, &excalibur_zone_group);
 		if (ret)
 			return ret;
 	}

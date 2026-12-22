@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """
 excalibur_tui.py — Textual TUI control center for the excalibur-wmi kernel driver.
 

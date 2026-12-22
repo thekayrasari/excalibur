@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # ============================================================================
 #                     WMI Driver + Control Panel Installer
 #                       github.com/thekayrasari/excalibur

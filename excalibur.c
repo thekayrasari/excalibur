@@ -5,6 +5,10 @@
  * Provides per-zone RGB keyboard control, fan speed monitoring, and power
  * plan management via the ACPI/WMI interface.
  *
+ * Based on the casper-wmi patch by Mustafa Ekşi:
+ * https://lore.kernel.org/all/20240806205001.191551-1-mustafa.eskieksi@gmail.com/
+ *
+ * Copyright (C) 2024 Mustafa Ekşi <mustafa.eskieksi@gmail.com>
  * Copyright (C) 2024 Kayra Sari <thekayrasari@gmail.com>
  */
 

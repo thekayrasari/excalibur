@@ -586,7 +586,7 @@ sudo python3 control-panel.py
 ### About Tab
 
 - **System Information:** Displays driver load status, hwmon device path, and LED base directory for diagnostic purposes.
-- **Source and License:** Quick reference to repository and MIT license.
+- **Source and License:** Quick reference to repository and GPL-2.0-or-later license.
 
 **Keyboard Shortcuts:**
 
@@ -712,3 +712,9 @@ done
 - **Mode nibble values may vary by model.** The values in this driver were confirmed on the G870. Earlier models may use different nibble mappings. Use the `raw` attribute to verify on untested hardware.
 
 ---
+
+## Credits and License
+
+This driver is based on the [`casper-wmi` patch](https://lore.kernel.org/all/20240806205001.191551-1-mustafa.eskieksi@gmail.com/) by Mustafa Ekşi.
+
+This project is licensed under GPL-2.0-or-later. See [LICENSE](LICENSE).
